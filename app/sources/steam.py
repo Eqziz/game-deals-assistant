@@ -186,8 +186,45 @@ def fetch_steam_deals(
     }
 
 
-def _fetch_owned_steam_games_xml(steam_id: str) -> List[Dict]:
-    """Fallback for public Steam profiles when STEAM_API_KEY is not configured."""
+def _parse_steam_games_html(html_text: str) -> List[Dict]:
+    """Parse owned games from Steam's gameslist_config JSON embedded in profile HTML."""
+    import json
+
+    soup = BeautifulSoup(html_text, "html.parser")
+    config_el = soup.select_one("#gameslist_config[data-profile-gameslist]")
+    if config_el is None:
+        raise PrivateSteamLibrary()
+    try:
+        payload = json.loads(config_el["data-profile-gameslist"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PrivateSteamLibrary() from exc
+
+    raw_games = payload.get("rgGames")
+    if not isinstance(raw_games, list):
+        raise PrivateSteamLibrary()
+
+    result: List[Dict] = []
+    for g in raw_games:
+        appid = str(g.get("appid") or "").strip()
+        if not appid:
+            continue
+        playtime = g.get("playtime_forever")
+        if playtime is None and g.get("hours_forever") is not None:
+            try:
+                playtime = int(round(float(str(g["hours_forever"]).replace(",", "")) * 60))
+            except ValueError:
+                playtime = 0
+        result.append({
+            "platform": "steam",
+            "platform_game_id": appid,
+            "title": str(g.get("name") or appid).strip(),
+            "playtime_minutes": max(0, int(playtime or 0)),
+        })
+    return result
+
+
+def _fetch_owned_steam_games_public(steam_id: str) -> List[Dict]:
+    """Fallback for public Steam profiles when STEAM_API_KEY is missing or unavailable."""
     import xml.etree.ElementTree as ET
 
     url = f"https://steamcommunity.com/profiles/{steam_id}/games"
@@ -200,12 +237,24 @@ def _fetch_owned_steam_games_xml(steam_id: str) -> List[Dict]:
         )
         r.raise_for_status()
     except requests.RequestException as e:
-        logger.warning("Steam community XML games request failed (%s)", type(e).__name__)
+        logger.warning(
+            "Steam community XML games request failed (%s, status=%s)",
+            type(e).__name__,
+            getattr(getattr(e, "response", None), "status_code", None),
+        )
         raise
 
     body = r.text.lstrip()
-    if "<!DOCTYPE" in body[:512].upper() or "<!ENTITY" in body[:1024].upper():
+    head_upper = body[:1024].upper()
+    if "<!ENTITY" in head_upper:
         raise requests.RequestException("Unexpected XML entity declaration in Steam response")
+
+    # Steam may return an HTML page (e.g. gameslist_config or privacy notice) instead of XML.
+    if "<!DOCTYPE HTML" in head_upper or "<HTML" in head_upper:
+        return _parse_steam_games_html(body)
+
+    if "<!DOCTYPE" in head_upper:
+        raise requests.RequestException("Unexpected XML doctype in Steam response")
 
     try:
         root = ET.fromstring(body)
@@ -242,11 +291,11 @@ def _fetch_owned_steam_games_xml(steam_id: str) -> List[Dict]:
 
 
 def fetch_owned_steam_games(steam_id: str, api_key: Optional[str] = None) -> List[Dict]:
-    """Fetch owned games from Steam Web API, falling back to public profile XML feed."""
+    """Fetch owned games from Steam Web API, falling back to public profile feeds."""
     api_key = api_key if api_key is not None else os.getenv("STEAM_API_KEY")
 
     if not api_key:
-        return _fetch_owned_steam_games_xml(steam_id)
+        return _fetch_owned_steam_games_public(steam_id)
 
     params = {
         "key": api_key,
@@ -260,8 +309,12 @@ def fetch_owned_steam_games(steam_id: str, api_key: Optional[str] = None) -> Lis
         r = requests.get(STEAM_OWNED_GAMES_URL, params=params, headers=HEADERS, timeout=25)
         r.raise_for_status()
     except requests.RequestException as e:
-        logger.warning("Steam games request failed (%s)", type(e).__name__)
-        raise
+        logger.warning(
+            "Steam Web API games request failed (%s, status=%s), trying public profile fallback",
+            type(e).__name__,
+            getattr(getattr(e, "response", None), "status_code", None),
+        )
+        return _fetch_owned_steam_games_public(steam_id)
 
     response_data = r.json()
     library = response_data.get("response")

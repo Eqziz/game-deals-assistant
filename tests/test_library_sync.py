@@ -71,6 +71,26 @@ def test_steam_private_xml_raises(monkeypatch):
         steam.fetch_owned_steam_games("76561198000000001")
 
 
+def test_steam_html_gameslist_fallback(monkeypatch):
+    monkeypatch.delenv("STEAM_API_KEY", raising=False)
+
+    class _ReqResp:
+        text = (
+            '<!DOCTYPE html><html><body>'
+            '<div id="gameslist_config" data-profile-gameslist=\'{"rgGames":[{"appid":620,"name":"Portal 2","hours_forever":"12.5"}]}\'></div>'
+            '</body></html>'
+        )
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(requests, "get", lambda *a, **kw: _ReqResp())
+    games = steam.fetch_owned_steam_games("76561198000000001")
+    assert games == [
+        {"platform": "steam", "platform_game_id": "620", "title": "Portal 2", "playtime_minutes": 750},
+    ]
+
+
 def test_gog_and_epic_library_pagination(monkeypatch):
     gog_pages = {
         1: {"totalPages": 2, "products": [{"id": 101, "title": "Witcher 3"}]},
