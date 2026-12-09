@@ -11,7 +11,47 @@ services:
         generateValue: true
       - key: PUBLIC_BASE_URL
         sync: false
+      - key: LIBRARY_SYNC_INTERVAL_SECONDS
+        value: "300"
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: STEAM_API_KEY
+        sync: false
+      - key: EPIC_CLIENT_ID
+        sync: false
+      - key: EPIC_CLIENT_SECRET
+        sync: false
+      - key: GOG_CLIENT_ID
+        sync: false
+      - key: GOG_CLIENT_SECRET
+        sync: false
+      - key: XBOX_CLIENT_ID
+        sync: false
+      - key: XBOX_CLIENT_SECRET
+        sync: false
+      - key: BATTLENET_CLIENT_ID
+        sync: false
+      - key: BATTLENET_CLIENT_SECRET
+        sync: false
+      - key: ITCH_CLIENT_ID
+        sync: false
+      - key: ITCH_CLIENT_SECRET
+        sync: false
+      - key: EA_CLIENT_ID
+        sync: false
+      - key: EA_CLIENT_SECRET
+        sync: false
+      - key: UBISOFT_CLIENT_ID
+        sync: false
+      - key: UBISOFT_CLIENT_SECRET
+        sync: false
+      - key: PLAYSTATION_CLIENT_ID
+        sync: false
+      - key: PLAYSTATION_CLIENT_SECRET
+        sync: false
+      - key: NINTENDO_CLIENT_ID
+        sync: false
+      - key: NINTENDO_CLIENT_SECRET
         sync: false
