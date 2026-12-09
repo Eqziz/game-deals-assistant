@@ -37,7 +37,7 @@
 | `POST /api/favorites` | Сохранить или обновить предложение (`title`, `store_name`, `deal_url`, `sale_price`, `normal_price`, `savings`, опционально `target_price`). |
 | `DELETE /api/favorites/{id}` | Удалить предложение по идентификатору. |
 | `POST /api/favorites/delete-by-url` | Удалить по `deal_url`. |
-| `GET /api/accounts/providers` | Доступные игровые платформы (`steam`, `epic`, `gog`, `xbox`, `battlenet`, `itch`) и статус поддержки автосинхронизации. |
+| `GET /api/accounts/providers` | Доступные игровые платформы (`steam`, `epic`, `gog`, `xbox`, `battlenet`, `itch`, `ea`, `ubisoft`, `playstation`, `nintendo`) и статус поддержки автосинхронизации. |
 | `POST /api/accounts/{platform}/connect` | Начать верифицированную привязку профиля (OpenID 2.0 для Steam, OAuth 2.0 для остальных платформ). После подтверждения библиотека синхронизируется автоматически. |
 | `GET /api/accounts` | Подключённые игровые профили, число синхронизированных игр, `last_synced_at` и статус `sync_error` (без раскрытия токенов). |
 | `POST /api/accounts/{platform}/sync` | Принудительно синхронизировать библиотеку конкретной привязанной платформы (с добавлением новых игр, обновлением времени игры и удалением возвращённых игр). |

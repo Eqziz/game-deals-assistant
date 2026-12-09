@@ -360,6 +360,49 @@ input[type="checkbox"] {
 #librarySyncMeta:not(:empty) {
   margin-top: 0.85rem;
 }
+.platform-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 1rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--line);
+}
+.platform-tab {
+  min-height: 2.35rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.875rem;
+  gap: 0.45rem;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 4px;
+}
+.platform-tab svg,
+.provider-title svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: none;
+}
+.platform-tab[aria-selected="true"] {
+  background: var(--tint);
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 650;
+}
+.platform-tab .tab-count {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.platform-tab[aria-selected="true"] .tab-count {
+  color: var(--green);
+}
+.provider-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
 .empty {
   padding: 2rem 0;
   border-bottom: 1px solid var(--line);

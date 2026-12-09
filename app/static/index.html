@@ -142,22 +142,23 @@
               type="search"
               id="librarySearch"
               data-placeholder="librarySearch" /></label
-          ><label
-            ><span class="sr" data-t="platform">Платформа</span
-            ><select id="libraryPlatform">
-              <option value="" data-t="platforms">Все платформы</option>
-            </select></label
           ><button id="syncLibrary" type="button" data-t="syncNow">
             Синхронизировать
           </button>
         </div>
+        <div
+          id="libraryTabs"
+          class="personal platform-tabs"
+          role="tablist"
+          aria-label="Игровые платформы"
+        ></div>
         <p
           id="librarySyncMeta"
           class="personal meta"
           role="status"
           aria-live="polite"
         ></p>
-        <div id="libraryRows"></div>
+        <div id="libraryRows" role="tabpanel"></div>
       </section>
       <section id="profiles" hidden>
         <h1 data-t="profiles">Мои профили</h1>

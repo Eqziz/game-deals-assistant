@@ -30,7 +30,18 @@ class PlatformUnavailableError(PlatformLibraryError):
     code = "unavailable"
 
 
-SYNCABLE_PLATFORMS = ("steam", "gog", "epic", "xbox", "battlenet", "itch")
+SYNCABLE_PLATFORMS = (
+    "steam",
+    "gog",
+    "epic",
+    "xbox",
+    "battlenet",
+    "itch",
+    "ea",
+    "ubisoft",
+    "playstation",
+    "nintendo",
+)
 
 
 def _require_token(account: Dict) -> str:
@@ -279,6 +290,131 @@ def fetch_battlenet_library(account: Dict) -> List[Dict]:
     return games
 
 
+def fetch_ea_library(account: Dict) -> List[Dict]:
+    token = _require_token(account)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    games: List[Dict] = []
+
+    try:
+        with httpx.Client(timeout=20) as client:
+            resp = client.get(
+                "https://api1.origin.com/ecommerce2/consolidatedentitlements/me",
+                params={"machine_hash": "1"},
+                headers=headers,
+            )
+            _handle_http_status(resp)
+            data = resp.json()
+            for item in data.get("entitlements") or []:
+                gid = str(item.get("offerId") or item.get("entitlementId") or "").strip()
+                title = str(item.get("offerPath") or item.get("entitlementTag") or "").strip()
+                if gid and title:
+                    games.append({
+                        "platform": "ea",
+                        "platform_game_id": gid,
+                        "title": title.strip("/").replace("-", " ").title(),
+                        "playtime_minutes": 0,
+                    })
+    except httpx.RequestError as exc:
+        raise PlatformUnavailableError("EA service unreachable.") from exc
+
+    return games
+
+
+def fetch_ubisoft_library(account: Dict) -> List[Dict]:
+    token = _require_token(account)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    games: List[Dict] = []
+
+    try:
+        with httpx.Client(timeout=20) as client:
+            resp = client.get(
+                "https://public-ubiservices.ubi.com/v1/profiles/me/games",
+                headers=headers,
+            )
+            _handle_http_status(resp)
+            data = resp.json()
+            for item in data.get("games") or data.get("items") or []:
+                gid = str(item.get("spaceId") or item.get("applicationId") or item.get("id") or "").strip()
+                title = str(item.get("name") or item.get("title") or "").strip()
+                if gid and title:
+                    games.append({
+                        "platform": "ubisoft",
+                        "platform_game_id": gid,
+                        "title": title,
+                        "playtime_minutes": int(item.get("playtimeMinutes") or 0),
+                    })
+    except httpx.RequestError as exc:
+        raise PlatformUnavailableError("Ubisoft service unreachable.") from exc
+
+    return games
+
+
+def fetch_playstation_library(account: Dict) -> List[Dict]:
+    token = _require_token(account)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    games: List[Dict] = []
+    offset = 0
+
+    try:
+        with httpx.Client(timeout=20) as client:
+            for _ in range(25):
+                resp = client.get(
+                    "https://m.np.playstation.com/api/gamelist/v2/users/me/titles",
+                    params={"limit": 100, "offset": offset},
+                    headers=headers,
+                )
+                _handle_http_status(resp)
+                data = resp.json()
+                titles = data.get("titles") or []
+                for item in titles:
+                    gid = str(item.get("titleId") or "").strip()
+                    title = str(item.get("name") or "").strip()
+                    if gid and title:
+                        games.append({
+                            "platform": "playstation",
+                            "platform_game_id": gid,
+                            "title": title,
+                            "playtime_minutes": int(item.get("playDurationMinutes") or 0),
+                        })
+                next_offset = data.get("nextOffset")
+                if not next_offset or not titles:
+                    break
+                offset = int(next_offset)
+    except httpx.RequestError as exc:
+        raise PlatformUnavailableError("PlayStation service unreachable.") from exc
+
+    return games
+
+
+def fetch_nintendo_library(account: Dict) -> List[Dict]:
+    token = _require_token(account)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    games: List[Dict] = []
+
+    try:
+        with httpx.Client(timeout=20) as client:
+            resp = client.get(
+                "https://api.accounts.nintendo.com/2.0.0/users/me/games",
+                headers=headers,
+            )
+            _handle_http_status(resp)
+            data = resp.json()
+            for item in data.get("items") or data.get("games") or []:
+                gid = str(item.get("applicationId") or item.get("id") or "").strip()
+                title = str(item.get("name") or item.get("title") or "").strip()
+                if gid and title:
+                    games.append({
+                        "platform": "nintendo",
+                        "platform_game_id": gid,
+                        "title": title,
+                        "playtime_minutes": int(item.get("totalPlayTimeMinutes") or 0),
+                    })
+    except httpx.RequestError as exc:
+        raise PlatformUnavailableError("Nintendo service unreachable.") from exc
+
+    return games
+
+
 _FETCHERS = {
     "steam": fetch_steam_library,
     "gog": fetch_gog_library,
@@ -286,6 +422,10 @@ _FETCHERS = {
     "xbox": fetch_xbox_library,
     "itch": fetch_itch_library,
     "battlenet": fetch_battlenet_library,
+    "ea": fetch_ea_library,
+    "ubisoft": fetch_ubisoft_library,
+    "playstation": fetch_playstation_library,
+    "nintendo": fetch_nintendo_library,
 }
 
 

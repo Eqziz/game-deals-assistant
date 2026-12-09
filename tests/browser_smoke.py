@@ -136,14 +136,15 @@ async def check(browser, base_url, width, language):
     await page.locator('nav a[href="#favorites"]').click()
     await expect(page.locator("#favoriteRows h3")).to_have_text(title)
 
-    # Check multi-platform synchronized library (no manual form, automatic & on-demand sync)
+    # Check multi-platform synchronized library (no manual form, platform tabs with icons)
     await page.locator('nav a[href="#library"]').click()
     await expect(page.locator("#manualForm")).to_have_count(0)
     await expect(page.locator("#libraryRows")).to_contain_text("Portal 2")
     await expect(page.locator("#libraryRows")).to_contain_text("The Witcher 3")
-    await page.locator("#libraryPlatform").select_option("gog")
+    await page.locator('#libraryTabs [data-platform="gog"]').click()
     await expect(page.locator("#libraryRows article")).to_have_count(1)
-    await page.locator("#libraryPlatform").select_option("")
+    await expect(page.locator("#libraryRows")).to_contain_text("The Witcher 3")
+    await page.locator('#libraryTabs [data-platform=""]').click()
 
     # Unlink GOG in profiles -> GOG games disappear from library
     await page.goto(base_url + "/#sync")

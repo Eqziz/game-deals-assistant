@@ -57,6 +57,10 @@ const copy = {
     "Подключите игровые профили, чтобы игры со всех платформ появлялись и обновлялись здесь автоматически.",
     "Connect your gaming profiles so games across your platforms appear and sync here automatically.",
   ],
+  platformNotConnected: [
+    "Эта платформа ещё не подключена. Привяжите профиль, чтобы видеть игры здесь.",
+    "This platform isn’t connected yet. Link your profile to see its games here.",
+  ],
   syncErrorPrivacy: [
     "Библиотека скрыта настройками приватности профиля.",
     "Game library is hidden by profile privacy settings.",
@@ -183,6 +187,80 @@ const icons = {
   remove: "M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 10v7m4-7v7",
 };
 
+const platformIcons = {
+  "": [
+    "M4 4h6v6H4z",
+    "M14 4h6v6h-6z",
+    "M4 14h6v6H4z",
+    "M14 14h6v6h-6z",
+  ],
+  steam: [
+    "M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z",
+    "M15 9a3 3 0 1 1-3-3 3 3 0 0 1 3 3z",
+    "M3 13l5.2 2.2a2.5 2.5 0 1 0 3.3-1.2L13 11",
+  ],
+  gog: [
+    "M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9z",
+    "M8.5 12a3.5 3.5 0 0 1 6-2.4",
+    "M15.5 12a3.5 3.5 0 0 1-6 2.4",
+  ],
+  epic: [
+    "M5 3h14v13l-7 5-7-5V3z",
+    "M9 8h6M9 12h5M9 15h6",
+  ],
+  xbox: [
+    "M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9z",
+    "M7.5 7.5l9 9M16.5 7.5l-9 9",
+  ],
+  battlenet: [
+    "M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0",
+    "M4 12c2.5-5 13.5-5 16 0",
+    "M12 4c5 2.5 5 13.5 0 16",
+    "M20 12c-2.5 5-13.5 5-16 0",
+  ],
+  itch: [
+    "M4 7l2-3h12l2 3v3a2 2 0 0 1-4 0 2 2 0 0 1-4 0 2 2 0 0 1-4 0 2 2 0 0 1-4 0V7z",
+    "M6 12v7h12v-7",
+    "M9 15h6",
+  ],
+  ea: [
+    "M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9z",
+    "M7 10h4M7 12.5h3M7 15h4M13 15l2.5-5 2.5 5",
+  ],
+  ubisoft: [
+    "M12 3a9 9 0 1 0 9 9",
+    "M12 7a5 5 0 1 0 5 5 3 3 0 0 0-3-3 2 2 0 1 0 2 2",
+  ],
+  playstation: [
+    "M12 4v16",
+    "M12 4l5 2v6l-5-1.5",
+    "M4 16l6-2M20 16l-6-2M7 18.5l10-3",
+  ],
+  nintendo: [
+    "M4 6a3 3 0 0 1 3-3h3v18H7a3 3 0 0 1-3-3V6z",
+    "M14 3h3a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3h-3V3z",
+    "M7 8.5v.1M17 14.5v.1",
+  ],
+};
+
+function platformSvg(platform) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.7");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const paths = platformIcons[platform] || platformIcons[""];
+  for (const d of paths) {
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
 function platformLabel(platform) {
   return Object.hasOwn(platforms, platform)
     ? platforms[platform]
@@ -270,6 +348,7 @@ const state = {
   favoriteStatus: "idle",
   libraryStatus: "idle",
   accountStatus: "idle",
+  libraryPlatform: "",
   syncing: false,
 };
 
@@ -332,21 +411,51 @@ async function api(path, method = "GET", body, signal) {
   return response.status === 204 ? null : response.json();
 }
 
-function updateLibraryPlatformOptions() {
-  const select = $("libraryPlatform");
-  const selected = select.value;
-  const activePlatforms = new Set([
-    ...Object.keys(platforms).slice(0, 6),
-    ...state.accounts.map((a) => a.platform),
-    ...state.library.map((g) => g.platform),
-  ]);
-  select.replaceChildren(new Option(t("platforms"), ""));
-  for (const value of activePlatforms) {
-    if (value) select.add(new Option(platformLabel(value), value));
+function renderLibraryTabs() {
+  const container = $("libraryTabs");
+  if (!container) return;
+  container.setAttribute("aria-label", t("platform"));
+
+  const counts = new Map();
+  for (const game of state.library) {
+    counts.set(game.platform, (counts.get(game.platform) || 0) + 1);
   }
-  if ([...select.options].some((o) => o.value === selected)) {
-    select.value = selected;
+  const orderedPlatforms = [
+    "",
+    ...new Set([
+      ...Object.keys(platforms),
+      ...state.providers.map((p) => p.platform),
+      ...state.accounts.map((a) => a.platform),
+      ...state.library.map((g) => g.platform),
+    ]),
+  ];
+
+  if (state.libraryPlatform && !orderedPlatforms.includes(state.libraryPlatform)) {
+    state.libraryPlatform = "";
   }
+
+  container.replaceChildren(
+    ...orderedPlatforms.map((platform) => {
+      const selected = state.libraryPlatform === platform;
+      const btn = node("button", "platform-tab");
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(selected));
+      btn.dataset.platform = platform;
+      const count = platform === "" ? state.library.length : counts.get(platform) || 0;
+      const label = platform === "" ? t("platforms") : platformLabel(platform);
+      btn.append(
+        platformSvg(platform),
+        node("span", "", label),
+        node("span", "tab-count", String(count)),
+      );
+      btn.addEventListener("click", () => {
+        state.libraryPlatform = platform;
+        renderPersonal();
+      });
+      return btn;
+    }),
+  );
 }
 
 function applyLanguage() {
@@ -359,7 +468,6 @@ function applyLanguage() {
     .forEach((el) => (el.placeholder = t(el.dataset.placeholder)));
   $("language").textContent = language === "ru" ? "EN" : "RU";
   $("language").setAttribute("aria-label", t("lang"));
-  updateLibraryPlatformOptions();
   if ($("notice").dataset.key) notice($("notice").dataset.key);
   renderAccount();
   renderDeals();
@@ -498,7 +606,6 @@ async function loadPersonal(kind) {
       state.deals.forEach((d) => (d.is_favorite = urls.has(d.deal_url)));
     }
     if (kind === "library" || kind === "accounts") {
-      updateLibraryPlatformOptions();
       syncDealOwnershipFromLibrary();
     }
   } catch {
@@ -1023,7 +1130,9 @@ function renderProfiles() {
       const row = node("article", "provider-row");
       row.dataset.platform = platform;
       const info = node("div");
-      info.append(node("h3", "", platformLabel(platform)));
+      const titleRow = node("div", "provider-title");
+      titleRow.append(platformSvg(platform), node("h3", "", platformLabel(platform)));
+      info.append(titleRow);
 
       const status = verified
         ? "connected"
@@ -1134,6 +1243,7 @@ function renderPersonal() {
   }
   $("syncGate").replaceChildren();
   renderProfiles();
+  renderLibraryTabs();
   renderLibrarySummary();
 
   // Favorites
@@ -1163,21 +1273,7 @@ function renderPersonal() {
   }
 
   const verifiedAccounts = state.accounts.filter((a) => a.verified_at);
-  if (
-    state.accountStatus === "ready" &&
-    !verifiedAccounts.length &&
-    !state.library.length
-  ) {
-    message(
-      libBox,
-      "connectToSync",
-      "profiles",
-      () => (location.hash = "profiles"),
-    );
-    return;
-  }
-
-  const platform = $("libraryPlatform").value;
+  const platform = state.libraryPlatform;
   const title = $("librarySearch").value.trim().toLocaleLowerCase();
   const games = state.library.filter(
     (g) =>
@@ -1185,7 +1281,32 @@ function renderPersonal() {
       (!title || String(g.title).toLocaleLowerCase().includes(title)),
   );
   if (!games.length) {
-    if (state.library.length) {
+    if (platform) {
+      const platformConnected = verifiedAccounts.some((a) => a.platform === platform);
+      if (!platformConnected) {
+        message(
+          libBox,
+          "platformNotConnected",
+          "profiles",
+          () => (location.hash = "profiles"),
+        );
+      } else if (state.library.some((g) => g.platform === platform)) {
+        message(libBox, "noMatch");
+      } else if (state.syncing) {
+        message(libBox, "syncing");
+      } else {
+        message(libBox, "emptyLib", "syncNow", () => syncAllLibraries(true));
+      }
+      return;
+    }
+    if (state.accountStatus === "ready" && !verifiedAccounts.length && !state.library.length) {
+      message(
+        libBox,
+        "connectToSync",
+        "profiles",
+        () => (location.hash = "profiles"),
+      );
+    } else if (state.library.length) {
       message(libBox, "noMatch");
     } else if (state.syncing) {
       message(libBox, "syncing");
@@ -1387,7 +1508,6 @@ document.querySelectorAll("[data-preset]").forEach((btn) =>
   }),
 );
 $("librarySearch").addEventListener("input", renderPersonal);
-$("libraryPlatform").addEventListener("change", renderPersonal);
 $("cancel").addEventListener("click", () => $("priceDialog").close());
 $("priceDialog").addEventListener("close", () => {
   if (targetOpener?.isConnected) targetOpener.focus();

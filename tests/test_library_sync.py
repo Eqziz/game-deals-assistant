@@ -182,3 +182,11 @@ def test_fernet_token_encryption_round_trip(monkeypatch):
     assert db._decrypt_token(encrypted) == "super-secret-oauth-token"
     monkeypatch.setenv("SESSION_SECRET", "rotated-secret-" + "y" * 32)
     assert db._decrypt_token(encrypted) is None
+
+
+def test_all_platforms_supported_for_oauth_and_sync():
+    oauth_platforms = set(game_oauth.providers().keys())
+    expected_oauth = {"epic", "gog", "xbox", "battlenet", "itch", "ea", "ubisoft", "playstation", "nintendo"}
+    assert expected_oauth <= oauth_platforms
+    assert {"steam", *expected_oauth} <= set(libraries.SYNCABLE_PLATFORMS)
+    assert {"steam", *expected_oauth} <= set(libraries._FETCHERS.keys())
