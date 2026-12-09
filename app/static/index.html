@@ -56,6 +56,13 @@
                 <option value="steam">Steam</option>
                 <option value="gog">GOG</option>
                 <option value="epic">Epic Games Store</option>
+                <option value="xbox">Xbox</option>
+                <option value="playstation">PlayStation Network</option>
+                <option value="nintendo">Nintendo Switch</option>
+                <option value="ea">EA</option>
+                <option value="ubisoft">Ubisoft Connect</option>
+                <option value="battlenet">Battle.net</option>
+                <option value="itch">itch.io</option>
               </select></label
             >
             <button
@@ -183,6 +190,24 @@
         <div class="dialogActions">
           <button type="button" id="cancel" data-t="cancel">Отмена</button
           ><button class="primary" data-t="save">Сохранить</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="profileDialog" aria-labelledby="profileDialogTitle">
+      <form id="profileForm">
+        <h2 id="profileDialogTitle" data-t="profileDialogTitle">Подключить профиль</h2>
+        <p id="profilePlatformName"></p>
+        <p class="meta" data-t="profileHint">
+          Укажите ваш ник, ID или ссылку на публичный профиль на этой площадке.
+        </p>
+        <label
+          ><span data-t="profileIdentifier">Ник, ID или ссылка на профиль</span
+          ><input id="profileIdentifier" type="text" required maxlength="256"
+        /></label>
+        <div class="feedback" role="alert"></div>
+        <div class="dialogActions">
+          <button type="button" id="cancelProfile" data-t="cancel">Отмена</button
+          ><button class="primary" data-t="connect">Подключить</button>
         </div>
       </form>
     </dialog>

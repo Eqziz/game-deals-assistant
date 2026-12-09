@@ -77,6 +77,12 @@ const copy = {
   targetUSD: ["Желаемая цена, USD", "Target price, USD"],
   cancel: ["Отмена", "Cancel"],
   save: ["Сохранить", "Save"],
+  profileDialogTitle: ["Подключить игровой профиль", "Connect gaming profile"],
+  profileIdentifier: ["Ник, ID или ссылка на профиль", "Username, ID, or profile URL"],
+  profileHint: [
+    "Укажите ваш ник, ID или ссылку на публичный профиль на этой площадке.",
+    "Enter your username, ID, or public profile URL on this platform.",
+  ],
   saveFavorite: ["В избранное", "Save favorite"],
   removeFavorite: ["Убрать из избранного", "Remove favorite"],
   remove: ["Удалить", "Remove"],
@@ -358,7 +364,9 @@ let requestId = 0,
   searchTimer,
   toastTimer,
   dialogDeal,
-  targetOpener;
+  targetOpener,
+  dialogPlatform,
+  profileOpener;
 
 const AUTO_SYNC_STALE_MS = 60_000;
 const AUTO_SYNC_POLL_MS = 300_000;
@@ -542,7 +550,21 @@ function syncDealOwnershipFromLibrary() {
           ? "gog"
           : storeName.includes("epic") || source === "epic"
             ? "epic"
-            : "unknown";
+            : storeName.includes("xbox") || source === "xbox"
+              ? "xbox"
+              : storeName.includes("playstation") || source === "playstation"
+                ? "playstation"
+                : storeName.includes("nintendo") || source === "nintendo"
+                  ? "nintendo"
+                  : storeName.includes("ubisoft") || source === "ubisoft"
+                    ? "ubisoft"
+                    : storeName.includes("battle.net") || source === "battlenet"
+                      ? "battlenet"
+                      : storeName.includes("itch") || source === "itch"
+                        ? "itch"
+                        : storeName === "ea" || source === "ea"
+                          ? "ea"
+                          : "unknown";
     const pid = String(
       deal.platform_game_id || deal.steam_app_id || "",
     ).toLowerCase();
@@ -1048,7 +1070,20 @@ async function unlinkProfile(account, control) {
   }
 }
 
-async function connectProfile(platform, control) {
+async function connectProfile(provider, control) {
+  const platform = provider.platform;
+  if (provider.mode === "profile") {
+    dialogPlatform = platform;
+    profileOpener = control;
+    $("profilePlatformName").textContent = platformLabel(platform);
+    const existing = state.accounts.find((a) => a.platform === platform);
+    $("profileIdentifier").value = existing?.display_name || existing?.platform_user_id || "";
+    $("profileForm").querySelector(".feedback").replaceChildren();
+    $("profileDialog").showModal();
+    $("profileIdentifier").focus();
+    $("profileIdentifier").select();
+    return;
+  }
   control.disabled = true;
   try {
     const data = await api(
@@ -1170,7 +1205,7 @@ function renderProfiles() {
             ? "verify"
             : "connect";
         const connect = button(t(labelKey), () =>
-          connectProfile(platform, connect),
+          connectProfile(provider, connect),
         );
         actions.append(connect);
       } else if (!verified && account) {
@@ -1533,7 +1568,39 @@ $("priceForm").addEventListener("submit", async (e) => {
   }
 });
 
-// Auto-resync library when the user switches back to the app after platform changes.
+$("cancelProfile").addEventListener("click", () => $("profileDialog").close());
+$("profileDialog").addEventListener("close", () => {
+  if (profileOpener?.isConnected) profileOpener.focus();
+});
+$("profileForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!dialogPlatform) return;
+  const btn = $("profileForm").querySelector("button.primary");
+  const feedback = $("profileForm").querySelector(".feedback");
+  btn.disabled = true;
+  feedback.replaceChildren();
+  try {
+    await api(
+      "/api/accounts/" + encodeURIComponent(dialogPlatform) + "/profile",
+      "POST",
+      { identifier: $("profileIdentifier").value.trim() },
+    );
+    await Promise.all([
+      loadPersonal("accounts"),
+      loadPersonal("library"),
+      $("owned").checked ? loadDeals() : Promise.resolve(),
+    ]);
+    syncDealOwnershipFromLibrary();
+    renderDeals();
+    $("profileDialog").close();
+    toast("connectionSuccess");
+  } catch {
+    feedback.classList.add("error");
+    feedback.textContent = t("connectionFailed");
+  } finally {
+    btn.disabled = false;
+  }
+});
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     maybeAutoSyncLibraries();

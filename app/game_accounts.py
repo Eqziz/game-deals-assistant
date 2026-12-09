@@ -3,11 +3,12 @@
 from datetime import datetime, timezone
 import logging
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, db, game_oauth, library_sync
@@ -29,19 +30,68 @@ def _availability():
     return {"steam": True, **game_oauth.providers()}
 
 
+class ProfileConnectRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    identifier: str = Field(min_length=1, max_length=256)
+
+
+def _normalize_profile_identifier(platform: str, raw: str) -> tuple[str, str]:
+    value = raw.strip()
+    if value.startswith(("http://", "https://")):
+        parsed = urlsplit(value)
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts:
+            value = parts[-1]
+    value = value.strip().lstrip("@")
+    if not value:
+        raise HTTPException(400, "Enter a valid profile name or ID.")
+    return value.lower() if platform in ("gog", "itch") else value, value
+
+
 @router.get("/api/accounts/providers")
 def providers(user=Depends(auth.require_user)):
     origin_ok = auth.valid_public_origin()
     return [
         {
             "platform": platform,
-            "available": bool(origin_ok and available),
+            "available": bool(origin_ok),
+            "mode": "openid" if platform == "steam" else ("oauth" if available else "profile"),
             "library_sync_available": bool(
-                platform in SYNCABLE_PLATFORMS and (platform == "steam" or available)
+                platform in SYNCABLE_PLATFORMS and (platform in ("steam", "gog") or available)
             ),
         }
         for platform, available in _availability().items()
     ]
+
+
+@router.post("/api/accounts/{platform}/profile")
+async def connect_profile_handle(
+    platform: str,
+    payload: ProfileConnectRequest,
+    request: Request,
+    user=Depends(auth.require_user),
+):
+    available = _availability()
+    if platform not in available:
+        raise HTTPException(404, "Unknown platform.")
+    if platform == "steam":
+        raise HTTPException(400, "Use Steam OpenID connect for Steam.")
+    session = request.cookies[auth.SESSION_COOKIE]
+    subject, display_name = _normalize_profile_identifier(platform, payload.identifier)
+    saved = await run_in_threadpool(
+        db.save_verified_account,
+        session,
+        platform,
+        subject,
+        display_name,
+    )
+    if not saved:
+        raise HTTPException(401, "Sign in again.")
+    try:
+        await run_in_threadpool(library_sync.sync_platform_for_user, saved["user_id"], platform)
+    except Exception as sync_exc:
+        logger.info("Initial profile sync skipped for %s (%s)", platform, type(sync_exc).__name__)
+    return {"status": "connected", "platform": platform, "display_name": display_name}
 
 
 def callback_url(platform):

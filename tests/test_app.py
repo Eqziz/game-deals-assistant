@@ -72,6 +72,7 @@ def test_public_endpoints(client, monkeypatch):
     ("GET", "/api/accounts", None), ("GET", "/api/accounts/providers", None),
     ("POST", "/api/favorites", DEAL),
     ("POST", "/api/accounts/steam/connect", None),
+    ("POST", "/api/accounts/xbox/profile", {"identifier": "GamerTag"}),
     ("POST", "/api/accounts/steam/sync", None),
     ("POST", "/api/library/sync", {}),
     ("DELETE", "/api/accounts/1", None),
@@ -116,8 +117,14 @@ def test_multiplatform_library_sync_and_reconciliation(client, monkeypatch):
     monkeypatch.setenv("GOG_CLIENT_SECRET", "gog-secret")
 
     providers = client.get("/api/accounts/providers").json()
-    assert any(p["platform"] == "steam" and p["available"] is True and p["library_sync_available"] is True for p in providers)
-    assert any(p["platform"] == "gog" and p["available"] is True and p["library_sync_available"] is True for p in providers)
+    assert any(p["platform"] == "steam" and p["available"] is True and p["mode"] == "openid" for p in providers)
+    assert any(p["platform"] == "gog" and p["available"] is True and p["mode"] == "oauth" for p in providers)
+    assert any(p["platform"] == "xbox" and p["available"] is True and p["mode"] == "profile" for p in providers)
+
+    # Connect Xbox by profile handle when OAuth env keys are not configured
+    xbox_resp = client.post("/api/accounts/xbox/profile", json={"identifier": "XboxHero"})
+    assert xbox_resp.is_success
+    assert xbox_resp.json()["display_name"] == "XboxHero"
 
     steam_remote = [
         {"platform": "steam", "platform_game_id": "1145360", "title": "Hades", "playtime_minutes": 30},
@@ -171,7 +178,7 @@ def test_multiplatform_library_sync_and_reconciliation(client, monkeypatch):
     assert gog_cb.headers["location"] == "/?account_result=connected#profiles"
 
     accounts = client.get("/api/accounts").json()
-    assert len(accounts) == 2
+    assert len(accounts) == 3
     assert all("access_token" not in a and "encrypted_access_token" not in a for a in accounts)
 
     owned = client.get("/api/owned-games").json()

@@ -70,8 +70,54 @@ def fetch_steam_library(account: Dict) -> List[Dict]:
         raise PlatformUnavailableError("Steam library is temporarily unavailable.") from exc
 
 
+def _fetch_gog_public_profile(username: str) -> List[Dict]:
+    """Fetch public GOG game library when profile is connected by username without OAuth."""
+    games: List[Dict] = []
+    headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+    try:
+        with httpx.Client(timeout=15) as client:
+            for page in range(1, 25):
+                resp = client.get(
+                    f"https://www.gog.com/u/{username}/games/stats",
+                    params={"sort": "recent_playtime", "order": "desc", "page": page},
+                    headers=headers,
+                )
+                if resp.status_code in (401, 403, 404):
+                    return games
+                resp.raise_for_status()
+                data = resp.json()
+                items = (data.get("_embedded") or {}).get("items") or []
+                if not items:
+                    break
+                for entry in items:
+                    game = entry.get("game") or {}
+                    gid = str(game.get("id") or "").strip()
+                    title = str(game.get("title") or "").strip()
+                    stats = entry.get("stats") or {}
+                    playtime = 0
+                    if isinstance(stats, dict):
+                        for stat_val in stats.values():
+                            if isinstance(stat_val, dict) and stat_val.get("playtime") is not None:
+                                playtime = max(playtime, int(stat_val.get("playtime") or 0))
+                    if gid and title:
+                        games.append({
+                            "platform": "gog",
+                            "platform_game_id": gid,
+                            "title": title,
+                            "playtime_minutes": playtime,
+                        })
+                total_pages = int(data.get("pages") or 1)
+                if page >= total_pages:
+                    break
+    except httpx.RequestError as exc:
+        raise PlatformUnavailableError("GOG service unreachable.") from exc
+    return games
+
+
 def fetch_gog_library(account: Dict) -> List[Dict]:
-    token = _require_token(account)
+    token = account.get("access_token")
+    if not token:
+        return _fetch_gog_public_profile(account["platform_user_id"])
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     games: List[Dict] = []
     page = 1
@@ -434,4 +480,7 @@ def fetch_platform_library(platform: str, account: Dict) -> List[Dict]:
     fetcher = _FETCHERS.get(platform)
     if fetcher is None:
         raise PlatformUnavailableError(f"Library sync is not supported for {platform}.")
+    # Platforms without OAuth tokens (connected via profile handle) skip private OAuth endpoints cleanly.
+    if platform not in ("steam", "gog") and not account.get("access_token"):
+        return []
     return fetcher(account)

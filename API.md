@@ -16,11 +16,11 @@
 
 ## Каталог
 
-`GET /api/stores` возвращает `featured` и `all` со списком поддерживаемых магазинов (`steam`, `gog`, `epic`). `GET /api/deals` возвращает `deals`, `next_page` и `unavailable_stores`. Значение `next_page: null` означает конец выдачи.
+`GET /api/stores` возвращает `featured` и `all` со списком всех 10 поддерживаемых магазинов (`steam`, `gog`, `epic`, `xbox`, `playstation`, `nintendo`, `ea`, `ubisoft`, `battlenet`, `itch`). `GET /api/deals` возвращает `deals`, `next_page` и `unavailable_stores`. Значение `next_page: null` означает конец выдачи.
 
 | Параметры | Назначение |
 | --- | --- |
-| `store_id`, `source` | `steam`, `gog`, `epic` или пустое значение для объединённой выдачи со всех площадок. |
+| `store_id`, `source` | Идентификатор магазина (`steam`, `gog`, `epic`, `xbox`, `playstation`, `nintendo`, `ea`, `ubisoft`, `battlenet`, `itch`) или пустое значение для объединённой выдачи. |
 | `title` | Поиск по названию игры. |
 | `min_discount`, `max_discount` | Границы скидки в процентах от 0 до 100. По умолчанию 10 и 100. |
 | `max_price`, `free_only` | Верхняя граница цены или только бесплатные предложения. |
@@ -37,8 +37,9 @@
 | `POST /api/favorites` | Сохранить или обновить предложение (`title`, `store_name`, `deal_url`, `sale_price`, `normal_price`, `savings`, опционально `target_price`). |
 | `DELETE /api/favorites/{id}` | Удалить предложение по идентификатору. |
 | `POST /api/favorites/delete-by-url` | Удалить по `deal_url`. |
-| `GET /api/accounts/providers` | Доступные игровые платформы (`steam`, `epic`, `gog`, `xbox`, `battlenet`, `itch`, `ea`, `ubisoft`, `playstation`, `nintendo`) и статус поддержки автосинхронизации. |
-| `POST /api/accounts/{platform}/connect` | Начать верифицированную привязку профиля (OpenID 2.0 для Steam, OAuth 2.0 для остальных платформ). После подтверждения библиотека синхронизируется автоматически. |
+| `GET /api/accounts/providers` | Доступные игровые платформы (`steam`, `epic`, `gog`, `xbox`, `battlenet`, `itch`, `ea`, `ubisoft`, `playstation`, `nintendo`), режим подключения (`openid`, `oauth`, `profile`) и статус автосинхронизации. |
+| `POST /api/accounts/{platform}/connect` | Начать верифицированную привязку профиля (OpenID 2.0 для Steam, OAuth 2.0 для остальных платформ при настроенных ключах). После подтверждения библиотека синхронизируется автоматически. |
+| `POST /api/accounts/{platform}/profile` | Привязать профиль по нику, ID или ссылке (`identifier`), если для площадки не настроены OAuth-ключи. |
 | `GET /api/accounts` | Подключённые игровые профили, число синхронизированных игр, `last_synced_at` и статус `sync_error` (без раскрытия токенов). |
 | `POST /api/accounts/{platform}/sync` | Принудительно синхронизировать библиотеку конкретной привязанной платформы (с добавлением новых игр, обновлением времени игры и удалением возвращённых игр). |
 | `DELETE /api/accounts/{id}` | Отвязать игровой профиль и удалить синхронизированные игры этой платформы из библиотеки. |

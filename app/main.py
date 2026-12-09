@@ -160,6 +160,20 @@ def mark_deals(deals, user_id: Optional[int], hide_owned: bool = False):
             platform = "gog"
         elif "epic" in store_name or source == "epic":
             platform = "epic"
+        elif "xbox" in store_name or source == "xbox":
+            platform = "xbox"
+        elif "playstation" in store_name or source == "playstation":
+            platform = "playstation"
+        elif "nintendo" in store_name or source == "nintendo":
+            platform = "nintendo"
+        elif "ubisoft" in store_name or source == "ubisoft":
+            platform = "ubisoft"
+        elif "battle.net" in store_name or source == "battlenet":
+            platform = "battlenet"
+        elif "itch" in store_name or source == "itch":
+            platform = "itch"
+        elif store_name == "ea" or source == "ea":
+            platform = "ea"
         else:
             platform = "unknown"
 
