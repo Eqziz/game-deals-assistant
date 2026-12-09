@@ -147,28 +147,17 @@
             ><select id="libraryPlatform">
               <option value="" data-t="platforms">Все платформы</option>
             </select></label
-          ><button id="openManual" type="button" data-t="addGame">Добавить игру</button>
+          ><button id="syncLibrary" type="button" data-t="syncNow">
+            Синхронизировать
+          </button>
         </div>
+        <p
+          id="librarySyncMeta"
+          class="personal meta"
+          role="status"
+          aria-live="polite"
+        ></p>
         <div id="libraryRows"></div>
-        <div class="personal forms">
-          <form id="manualForm">
-            <h2 data-t="addGame">Добавить игру</h2>
-            <label
-              ><span data-t="game">Название игры</span
-              ><input name="title" required maxlength="255" /></label
-            ><label
-              ><span data-t="platform">Платформа</span
-              ><select id="manualPlatform" name="platform"></select></label
-            ><label
-              ><span data-t="appId">App ID (необязательно)</span
-              ><input name="platform_game_id" maxlength="200" /></label
-            ><label
-              ><span data-t="playtime">Сыграно, часов</span
-              ><input name="hours" type="number" min="0" step="0.1" /></label
-            ><button class="primary" data-t="add">Добавить</button>
-            <div class="feedback" role="status"></div>
-          </form>
-        </div>
       </section>
       <section id="profiles" hidden>
         <h1 data-t="profiles">Мои профили</h1>

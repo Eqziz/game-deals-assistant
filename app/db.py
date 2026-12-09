@@ -1,15 +1,39 @@
 """PostgreSQL persistence. Every write is committed as a unit or rolled back."""
 
+import base64
 import hashlib
 import os
 from pathlib import Path
 import secrets
 
+from cryptography.fernet import Fernet, InvalidToken
 import psycopg
 from psycopg.rows import dict_row
 
 
 MIGRATIONS = Path(__file__).with_name("migrations")
+_EPHEMERAL_SECRET = secrets.token_urlsafe(32)
+
+
+def _fernet() -> Fernet:
+    secret = os.getenv("SESSION_SECRET") or _EPHEMERAL_SECRET
+    key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest())
+    return Fernet(key)
+
+
+def _encrypt_token(token: str | None) -> str | None:
+    if not token:
+        return None
+    return _fernet().encrypt(token.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_token(ciphertext: str | None) -> str | None:
+    if not ciphertext:
+        return None
+    try:
+        return _fernet().decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return None
 
 
 def get_connection():
@@ -127,16 +151,29 @@ def delete_favorite_by_url(deal_url, user_id):
         return conn.execute("DELETE FROM favorites WHERE deal_url = %s AND user_id = %s", (deal_url, user_id)).rowcount > 0
 
 
-UPSERT_GAME = """INSERT INTO owned_games (user_id, platform, platform_game_id, title, playtime_minutes)
-    VALUES (%s, %s, %s, %s, %s) ON CONFLICT (user_id, platform, platform_game_id)
-    DO UPDATE SET title = excluded.title, playtime_minutes = excluded.playtime_minutes"""
+UPSERT_SYNCED_GAME = """INSERT INTO owned_games
+    (user_id, platform, platform_game_id, title, playtime_minutes, synced_at)
+    VALUES (%s, %s, %s, %s, %s, now())
+    ON CONFLICT (user_id, platform, platform_game_id)
+    DO UPDATE SET
+        title = excluded.title,
+        playtime_minutes = excluded.playtime_minutes,
+        synced_at = now()"""
 
 
 def list_connected_accounts(user_id):
     with get_connection() as conn:
-        return conn.execute("""SELECT id, platform, platform_user_id,
-            coalesce(display_name, platform_user_id) AS display_name, verified_at
-            FROM connected_accounts WHERE user_id = %s ORDER BY platform""", (user_id,)).fetchall()
+        return conn.execute(
+            """SELECT a.id, a.platform, a.platform_user_id,
+                      coalesce(a.display_name, a.platform_user_id) AS display_name,
+                      a.verified_at, a.last_synced_at, a.sync_error,
+                      (SELECT count(*)::int FROM owned_games g
+                       WHERE g.user_id = a.user_id AND g.platform = a.platform) AS games_count
+               FROM connected_accounts a
+               WHERE a.user_id = %s
+               ORDER BY a.platform""",
+            (user_id,),
+        ).fetchall()
 
 
 def create_link_flow(session, platform):
@@ -160,66 +197,223 @@ def consume_link_flow(session, platform, state):
             RETURNING s.user_id""", (_digest(state), _digest(session), platform)).fetchone())
 
 
-def save_verified_account(session, platform, subject, display_name):
+def save_verified_account(
+    session,
+    platform,
+    subject,
+    display_name,
+    access_token=None,
+    refresh_token=None,
+    expires_in=None,
+):
+    enc_access = _encrypt_token(access_token)
+    enc_refresh = _encrypt_token(refresh_token)
+    ttl = int(expires_in) if expires_in is not None and int(expires_in) > 0 else None
+
     with get_connection() as conn:
         user = conn.execute("""SELECT user_id FROM sessions
             WHERE token_hash = %s AND expires_at > now() FOR SHARE""", (_digest(session),)).fetchone()
         if not user:
-            return False
-        conn.execute("""INSERT INTO connected_accounts
-            (user_id, platform, platform_user_id, display_name, verified_at)
-            VALUES (%s, %s, %s, %s, now())
-            ON CONFLICT (user_id, platform) DO UPDATE SET
-                platform_user_id = excluded.platform_user_id,
-                display_name = excluded.display_name, verified_at = now()""",
-            (user["user_id"], platform, subject, display_name))
-        return True
+            return None
+        user_id = user["user_id"]
+
+        existing = conn.execute(
+            "SELECT platform_user_id FROM connected_accounts WHERE user_id = %s AND platform = %s FOR UPDATE",
+            (user_id, platform),
+        ).fetchone()
+        account_switched = bool(existing and existing["platform_user_id"] != subject)
+        if account_switched:
+            conn.execute("DELETE FROM owned_games WHERE user_id = %s AND platform = %s", (user_id, platform))
+
+        row = conn.execute(
+            """INSERT INTO connected_accounts (
+                   user_id, platform, platform_user_id, display_name, verified_at,
+                   encrypted_access_token, encrypted_refresh_token, token_expires_at,
+                   last_synced_at, sync_error
+               )
+               VALUES (
+                   %s, %s, %s, %s, now(),
+                   %s, %s,
+                   CASE WHEN %s::int IS NOT NULL THEN now() + make_interval(secs => %s::int) ELSE NULL END,
+                   NULL, NULL
+               )
+               ON CONFLICT (user_id, platform) DO UPDATE SET
+                   platform_user_id = excluded.platform_user_id,
+                   display_name = excluded.display_name,
+                   verified_at = now(),
+                   encrypted_access_token = coalesce(excluded.encrypted_access_token,
+                       CASE WHEN connected_accounts.platform_user_id = excluded.platform_user_id
+                            THEN connected_accounts.encrypted_access_token ELSE NULL END),
+                   encrypted_refresh_token = coalesce(excluded.encrypted_refresh_token,
+                       CASE WHEN connected_accounts.platform_user_id = excluded.platform_user_id
+                            THEN connected_accounts.encrypted_refresh_token ELSE NULL END),
+                   token_expires_at = CASE
+                       WHEN excluded.token_expires_at IS NOT NULL THEN excluded.token_expires_at
+                       WHEN connected_accounts.platform_user_id = excluded.platform_user_id THEN connected_accounts.token_expires_at
+                       ELSE NULL
+                   END,
+                   last_synced_at = CASE
+                       WHEN connected_accounts.platform_user_id = excluded.platform_user_id THEN connected_accounts.last_synced_at
+                       ELSE NULL
+                   END,
+                   sync_error = NULL
+               RETURNING id, user_id, platform, platform_user_id""",
+            (user_id, platform, subject, display_name, enc_access, enc_refresh, ttl, ttl),
+        ).fetchone()
+        return row
 
 
-def verified_steam_id(user_id):
+def _hydrate_account(row):
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "user_id": row["user_id"],
+        "platform": row["platform"],
+        "platform_user_id": row["platform_user_id"],
+        "display_name": row["display_name"],
+        "access_token": _decrypt_token(row["encrypted_access_token"]),
+        "refresh_token": _decrypt_token(row["encrypted_refresh_token"]),
+        "token_expires_at": row["token_expires_at"],
+        "last_synced_at": row["last_synced_at"],
+    }
+
+
+def get_user_accounts_for_sync(user_id, platform=None, stale_seconds=0):
+    clauses = ["user_id = %s", "verified_at IS NOT NULL"]
+    params = [user_id]
+    if platform:
+        clauses.append("platform = %s")
+        params.append(platform)
+    if stale_seconds > 0:
+        clauses.append("(last_synced_at IS NULL OR last_synced_at <= now() - make_interval(secs => %s))")
+        params.append(int(stale_seconds))
+    query = f"""SELECT id, user_id, platform, platform_user_id, display_name,
+                       encrypted_access_token, encrypted_refresh_token,
+                       token_expires_at, last_synced_at
+                FROM connected_accounts
+                WHERE {' AND '.join(clauses)}
+                ORDER BY platform"""
     with get_connection() as conn:
-        row = conn.execute("""SELECT platform_user_id FROM connected_accounts
-            WHERE platform = 'steam' AND user_id = %s AND verified_at IS NOT NULL""", (user_id,)).fetchone()
-        return row["platform_user_id"] if row else None
+        return [_hydrate_account(r) for r in conn.execute(query, params).fetchall()]
+
+
+def get_stale_accounts_for_sync(stale_seconds=300, limit=25):
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT id, user_id, platform, platform_user_id, display_name,
+                      encrypted_access_token, encrypted_refresh_token,
+                      token_expires_at, last_synced_at
+               FROM connected_accounts
+               WHERE verified_at IS NOT NULL
+                 AND (sync_error IS NULL OR sync_error = 'unavailable')
+                 AND (last_synced_at IS NULL OR last_synced_at <= now() - make_interval(secs => %s))
+               ORDER BY last_synced_at ASC NULLS FIRST
+               LIMIT %s""",
+            (int(stale_seconds), int(limit)),
+        ).fetchall()
+        return [_hydrate_account(r) for r in rows]
+
+
+def update_account_tokens(account_id, access_token, refresh_token=None, expires_in=None):
+    enc_access = _encrypt_token(access_token)
+    enc_refresh = _encrypt_token(refresh_token)
+    ttl = int(expires_in) if expires_in is not None and int(expires_in) > 0 else None
+    with get_connection() as conn:
+        conn.execute(
+            """UPDATE connected_accounts
+               SET encrypted_access_token = %s,
+                   encrypted_refresh_token = coalesce(%s, encrypted_refresh_token),
+                   token_expires_at = CASE WHEN %s::int IS NOT NULL THEN now() + make_interval(secs => %s::int) ELSE NULL END,
+                   sync_error = NULL
+               WHERE id = %s""",
+            (enc_access, enc_refresh, ttl, ttl, account_id),
+        )
+
+
+def set_account_sync_error(account_id, error_code):
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE connected_accounts SET sync_error = %s WHERE id = %s",
+            (error_code, account_id),
+        )
+
+
+def reconcile_platform_library(user_id, platform, platform_user_id, games):
+    """Mirror the remote platform's owned games: add new, update existing, remove refunded/revoked."""
+    deduped = {}
+    for g in games:
+        gid = str(g.get("platform_game_id") or "").strip()
+        if not gid:
+            continue
+        title = str(g.get("title") or gid).strip()[:512]
+        playtime = max(0, int(g.get("playtime_minutes") or 0))
+        prev = deduped.get(gid)
+        if prev is None or playtime >= prev[1]:
+            deduped[gid] = (title, playtime)
+
+    with get_connection() as conn:
+        linked = conn.execute(
+            """SELECT id FROM connected_accounts
+               WHERE user_id = %s AND platform = %s AND platform_user_id = %s AND verified_at IS NOT NULL
+               FOR UPDATE""",
+            (user_id, platform, platform_user_id),
+        ).fetchone()
+        if not linked:
+            return None
+
+        if deduped:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    UPSERT_SYNCED_GAME,
+                    [
+                        (user_id, platform, gid, title, playtime)
+                        for gid, (title, playtime) in deduped.items()
+                    ],
+                )
+            removed = conn.execute(
+                """DELETE FROM owned_games
+                   WHERE user_id = %s AND platform = %s AND NOT (platform_game_id = ANY(%s))""",
+                (user_id, platform, list(deduped.keys())),
+            ).rowcount
+        else:
+            removed = conn.execute(
+                "DELETE FROM owned_games WHERE user_id = %s AND platform = %s",
+                (user_id, platform),
+            ).rowcount
+
+        conn.execute(
+            "UPDATE connected_accounts SET last_synced_at = now(), sync_error = NULL WHERE id = %s",
+            (linked["id"],),
+        )
+        return {"games_count": len(deduped), "removed_count": removed}
 
 
 def delete_account(user_id, account_id):
+    """Unlink a connected gaming profile and remove its synced library games."""
     with get_connection() as conn:
-        return conn.execute(
-            "DELETE FROM connected_accounts WHERE user_id = %s AND id = %s",
+        deleted = conn.execute(
+            "DELETE FROM connected_accounts WHERE user_id = %s AND id = %s RETURNING platform",
             (user_id, account_id),
-        ).rowcount > 0
-
-
-def upsert_owned_game(user_id, platform, platform_game_id, title="", playtime_minutes=0):
-    with get_connection() as conn:
-        conn.execute(UPSERT_GAME, (user_id, platform, str(platform_game_id), title, playtime_minutes))
-
-
-def save_steam_library(user_id, steam_id, games):
-    """Recheck the verified link after the external request, before committing games."""
-    with get_connection() as conn:
-        linked = conn.execute("""SELECT id FROM connected_accounts WHERE user_id = %s
-            AND platform = 'steam' AND platform_user_id = %s AND verified_at IS NOT NULL
-            FOR SHARE""", (user_id, steam_id)).fetchone()
-        if not linked:
+        ).fetchone()
+        if not deleted:
             return False
-        with conn.cursor() as cur:
-            cur.executemany(UPSERT_GAME, [
-                (user_id, "steam", str(g["platform_game_id"]), g.get("title") or "", g.get("playtime_minutes") or 0)
-                for g in games
-            ])
+        conn.execute(
+            "DELETE FROM owned_games WHERE user_id = %s AND platform = %s",
+            (user_id, deleted["platform"]),
+        )
         return True
 
 
 def list_owned_games(user_id):
     with get_connection() as conn:
-        return conn.execute("SELECT * FROM owned_games WHERE user_id = %s ORDER BY platform, title, id", (user_id,)).fetchall()
-
-
-def delete_owned_game(user_id, owned_game_id):
-    with get_connection() as conn:
-        return conn.execute("DELETE FROM owned_games WHERE user_id = %s AND id = %s", (user_id, owned_game_id)).rowcount > 0
+        return conn.execute(
+            """SELECT id, user_id, platform, platform_game_id, title, playtime_minutes, created_at, synced_at
+               FROM owned_games
+               WHERE user_id = %s
+               ORDER BY platform, title, id""",
+            (user_id,),
+        ).fetchall()
 
 
 def owned_game_keys(user_id):

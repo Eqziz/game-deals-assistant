@@ -339,6 +339,27 @@ input[type="checkbox"] {
 .row.compact {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
+.row.library-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.provider-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.2rem;
+  border-bottom: 1px solid var(--line);
+  padding: 1rem 0;
+}
+.provider-row .actions {
+  flex-wrap: wrap;
+}
+.provider-row .actions button {
+  padding: 0.5rem 0.9rem;
+}
+#librarySyncMeta:not(:empty) {
+  margin-top: 0.85rem;
+}
 .empty {
   padding: 2rem 0;
   border-bottom: 1px solid var(--line);

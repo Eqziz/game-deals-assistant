@@ -11,13 +11,14 @@ const copy = {
   library: ["Библиотека", "Library"],
   profiles: ["Мои профили", "My profiles"],
   connect: ["Подключить", "Connect"],
+  reconnect: ["Переподключить", "Reconnect"],
   verify: ["Подтвердить", "Verify"],
   verifyRequired: ["Требует подтверждения", "Verification required"],
   connected: ["Подключено", "Connected"],
   disconnected: ["Не подключено", "Not connected"],
   providerUnavailable: ["Подключение временно недоступно", "Connection currently unavailable"],
   connectionFailed: ["Подключение не завершено. Попробуйте ещё раз.", "Connection was not completed. Please try again."],
-  connectionSuccess: ["Игровой профиль подключён", "Gaming profile connected"],
+  connectionSuccess: ["Игровой профиль подключён и синхронизирован", "Gaming profile connected and synced"],
   partial: ["Временно недоступны", "Temporarily unavailable"],
   pageEmpty: ["На этой странице подходящих предложений нет.", "No matching deals on this page."],
   unlink: ["Отвязать", "Unlink"],
@@ -46,12 +47,28 @@ const copy = {
   librarySearch: ["Поиск в библиотеке", "Search library"],
   platform: ["Платформа", "Platform"],
   platforms: ["Все платформы", "All platforms"],
-  addGame: ["Добавить игру", "Add a game"],
-  import: ["Импортировать", "Import games"],
-  game: ["Название игры", "Game title"],
-  appId: ["App ID (необязательно)", "App ID (optional)"],
-  playtime: ["Сыграно, часов", "Hours played"],
-  add: ["Добавить", "Add game"],
+  syncNow: ["Синхронизировать", "Sync library"],
+  syncing: ["Синхронизация с игровыми платформами…", "Syncing with gaming platforms…"],
+  librarySynced: ["Библиотека синхронизирована", "Library synchronized"],
+  lastSync: ["Обновлено", "Last synced"],
+  syncedGames: ["Игр", "Games"],
+  linkedPlatforms: ["Платформ", "Platforms"],
+  connectToSync: [
+    "Подключите игровые профили, чтобы игры со всех платформ появлялись и обновлялись здесь автоматически.",
+    "Connect your gaming profiles so games across your platforms appear and sync here automatically.",
+  ],
+  syncErrorPrivacy: [
+    "Библиотека скрыта настройками приватности профиля.",
+    "Game library is hidden by profile privacy settings.",
+  ],
+  syncErrorAuth: [
+    "Доступ истёк. Переподключите профиль для синхронизации.",
+    "Authorization expired. Reconnect this profile to sync.",
+  ],
+  syncErrorUnavailable: [
+    "Платформа временно недоступна.",
+    "Platform is temporarily unavailable.",
+  ],
   target: ["Желаемая цена", "Target price"],
   targetUSD: ["Желаемая цена, USD", "Target price, USD"],
   cancel: ["Отмена", "Cancel"],
@@ -79,7 +96,10 @@ const copy = {
     "Здесь появятся игры, которые вы сохраните в каталоге.",
     "Games you save in the catalog will appear here.",
   ],
-  emptyLib: ["В библиотеке пока нет игр.", "Your library is empty."],
+  emptyLib: [
+    "На подключённых платформах пока не найдено игр.",
+    "No games found on your connected platforms yet.",
+  ],
   noMatch: ["Игры не найдены.", "No matching games."],
   count: ["Предложений", "Deals"],
   owned: ["В библиотеке", "Owned"],
@@ -87,7 +107,7 @@ const copy = {
   reached: ["Цена достигнута", "Target reached"],
   saved: ["Сохранено", "Saved"],
   removed: ["Удалено", "Removed"],
-  imported: ["Импортировано игр", "Games imported"],
+  imported: ["Синхронизировано игр", "Games synced"],
   hours: ["ч", "hrs"],
   other: ["Другая", "Other"],
   unavailable: [
@@ -114,13 +134,10 @@ const copy = {
     "Сервис сейчас недоступен. Попробуйте позже.",
     "Service is currently unavailable. Please try again later.",
   ],
-  steamError: [
-    "Импорт не удался. Проверьте, что библиотека игр Steam открыта.",
-    "Import failed. Check the SteamID64 and the profile’s game privacy settings.",
-  ],
   untitled: ["Без названия", "Untitled"],
   lang: ["Switch to English", "Переключить на русский"],
 };
+
 const $ = (id) => document.getElementById(id);
 const read = (storage, key) => {
   try {
@@ -145,35 +162,59 @@ const price = (number) =>
     currency: "USD",
     currencyDisplay: "narrowSymbol",
   }).format(number);
+
 const platforms = {
   steam: "Steam",
-  epic: "Epic Games",
   gog: "GOG",
+  epic: "Epic Games",
+  xbox: "Xbox",
+  battlenet: "Battle.net",
+  itch: "itch.io",
   ea: "EA",
   ubisoft: "Ubisoft Connect",
-  xbox: "Xbox",
   playstation: "PlayStation Network",
   nintendo: "Nintendo Switch",
-  battlenet: "Battle.net",
-  riot: "Riot Games",
-  rockstar: "Rockstar Games",
-  itch: "itch.io",
-  amazon: "Amazon Games",
-  vkplay: "VK Play",
-  other: "",
 };
+
 const icons = {
   favorite: "M6 3.5h12v17L12 17l-6 3.5z",
   target:
     "M12 3v2m0 14v2M3 12h2m14 0h2M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0z M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0z",
   remove: "M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 10v7m4-7v7",
 };
+
+function platformLabel(platform) {
+  return Object.hasOwn(platforms, platform)
+    ? platforms[platform]
+    : platform === "other"
+      ? t("other")
+      : platform;
+}
+
+function formatTimestamp(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(language, {
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function syncErrorText(code) {
+  if (code === "privacy") return t("syncErrorPrivacy");
+  if (code === "auth_expired") return t("syncErrorAuth");
+  if (code) return t("syncErrorUnavailable");
+  return "";
+}
+
 function node(tag, cls, content) {
   const element = document.createElement(tag);
   if (cls) element.className = cls;
   if (content != null) element.textContent = content;
   return element;
 }
+
 function button(label, callback, icon) {
   const btn = node("button", "", icon ? null : label);
   btn.type = "button";
@@ -194,6 +235,7 @@ function button(label, callback, icon) {
   }
   return btn;
 }
+
 function safeURL(raw) {
   if (typeof raw !== "string") return null;
   try {
@@ -207,6 +249,7 @@ function safeURL(raw) {
     return null;
   }
 }
+
 const state = {
   me: null,
   authStatus: "loading",
@@ -227,7 +270,9 @@ const state = {
   favoriteStatus: "idle",
   libraryStatus: "idle",
   accountStatus: "idle",
+  syncing: false,
 };
+
 let requestId = 0,
   personalVersion = 0,
   requestController,
@@ -235,6 +280,10 @@ let requestId = 0,
   toastTimer,
   dialogDeal,
   targetOpener;
+
+const AUTO_SYNC_STALE_MS = 60_000;
+const AUTO_SYNC_POLL_MS = 300_000;
+
 const personalRequests = { favorites: 0, library: 0, accounts: 0, providers: 0 };
 const personalResources = {
   favorites: ["/api/favorites", "favoriteStatus"],
@@ -242,22 +291,26 @@ const personalResources = {
   accounts: ["/api/accounts", "accountStatus"],
   providers: ["/api/accounts/providers", "providerStatus"],
 };
+
 function message(box, key, action, callback) {
   const div = node("div", "empty");
   div.append(node("p", "", t(key)));
   if (action) div.append(button(t(action), callback));
   box.replaceChildren(div);
 }
+
 function toast(key) {
   clearTimeout(toastTimer);
   $("toast").textContent = t(key);
   toastTimer = setTimeout(() => $("toast").replaceChildren(), 3500);
 }
+
 function notice(key) {
   $("notice").hidden = !key;
   $("notice").dataset.key = key || "";
   $("notice").querySelector("span").textContent = key ? t(key) : "";
 }
+
 async function api(path, method = "GET", body, signal) {
   const response = await fetch(path, {
     method,
@@ -278,6 +331,24 @@ async function api(path, method = "GET", body, signal) {
   if (!response.ok) throw new Error(String(response.status));
   return response.status === 204 ? null : response.json();
 }
+
+function updateLibraryPlatformOptions() {
+  const select = $("libraryPlatform");
+  const selected = select.value;
+  const activePlatforms = new Set([
+    ...Object.keys(platforms).slice(0, 6),
+    ...state.accounts.map((a) => a.platform),
+    ...state.library.map((g) => g.platform),
+  ]);
+  select.replaceChildren(new Option(t("platforms"), ""));
+  for (const value of activePlatforms) {
+    if (value) select.add(new Option(platformLabel(value), value));
+  }
+  if ([...select.options].some((o) => o.value === selected)) {
+    select.value = selected;
+  }
+}
+
 function applyLanguage() {
   document.documentElement.lang = language;
   document
@@ -288,25 +359,20 @@ function applyLanguage() {
     .forEach((el) => (el.placeholder = t(el.dataset.placeholder)));
   $("language").textContent = language === "ru" ? "EN" : "RU";
   $("language").setAttribute("aria-label", t("lang"));
-  for (const select of [$("manualPlatform"), $("libraryPlatform")]) {
-    const selected = select.value;
-    select.replaceChildren();
-    if (select.id === "libraryPlatform")
-      select.add(new Option(t("platforms"), ""));
-    for (const [value, label] of Object.entries(platforms))
-      select.add(new Option(label || t("other"), value));
-    if ([...select.options].some((o) => o.value === selected))
-      select.value = selected;
-  }
+  updateLibraryPlatformOptions();
   if ($("notice").dataset.key) notice($("notice").dataset.key);
   renderAccount();
   renderDeals();
   renderPersonal();
 }
+
 function setTab() {
-  if (["#sync", "#profile"].includes(location.hash)) history.replaceState(null, "", "#profiles");
+  if (["#sync", "#profile"].includes(location.hash))
+    history.replaceState(null, "", "#profiles");
   const hash = location.hash.slice(1);
-  state.tab = ["favorites", "library", "profiles"].includes(hash) ? hash : "deals";
+  state.tab = ["favorites", "library", "profiles"].includes(hash)
+    ? hash
+    : "deals";
   document
     .querySelectorAll("main > section")
     .forEach((el) => (el.hidden = el.id !== state.tab));
@@ -315,20 +381,27 @@ function setTab() {
     else a.removeAttribute("aria-current");
   });
   document.title = t(state.tab) + " · Game Deals Assistant";
+  if (state.tab === "library" && state.me && state.accountStatus === "ready") {
+    maybeAutoSyncLibraries();
+  }
 }
+
 function renderAccount() {
   $("account").textContent = t(state.me ? "logout" : "login");
   $("account").disabled = state.authStatus === "loading";
   $("identity").textContent = state.me?.name || state.me?.email || "";
 }
+
 function clearPersonal() {
   personalVersion++;
   state.me = null;
   state.favorites = [];
   state.library = [];
   state.accounts = [];
+  state.syncing = false;
   state.favoriteStatus = state.libraryStatus = state.accountStatus = "idle";
   $("profileRows").replaceChildren();
+  $("librarySyncMeta").replaceChildren();
   state.providers = [];
   state.providerStatus = "idle";
   state.deals.forEach((d) => {
@@ -337,9 +410,44 @@ function clearPersonal() {
   });
   $("owned").checked = false;
   if ($("priceDialog").open) $("priceDialog").close();
-  $("manualForm").reset();
   document.querySelectorAll(".feedback").forEach((el) => el.replaceChildren());
 }
+
+function syncDealOwnershipFromLibrary() {
+  const keys = new Set(
+    state.library.map(
+      (g) => `${g.platform}:${String(g.platform_game_id || "").toLowerCase()}`,
+    ),
+  );
+  const titles = new Set(
+    state.library
+      .map((g) => String(g.title || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  for (const deal of state.deals) {
+    const storeName = String(deal.store_name || "").toLowerCase();
+    const source = String(deal.source || "");
+    const platform =
+      storeName.includes("steam") || source === "steam"
+        ? "steam"
+        : storeName.includes("gog") || source === "gog"
+          ? "gog"
+          : storeName.includes("epic") || source === "epic"
+            ? "epic"
+            : "unknown";
+    const pid = String(
+      deal.platform_game_id || deal.steam_app_id || "",
+    ).toLowerCase();
+    const steamId = String(deal.steam_app_id || "").toLowerCase();
+    const title = String(deal.title || "").trim().toLowerCase();
+    deal.owned = Boolean(
+      (pid && keys.has(`${platform}:${pid}`)) ||
+        (steamId && keys.has(`steam:${steamId}`)) ||
+        (title && titles.has(title)),
+    );
+  }
+}
+
 function login(deal, action) {
   write(
     sessionStorage,
@@ -359,6 +467,7 @@ function login(deal, action) {
     "/auth/login?" + new URLSearchParams({ next: "/#" + state.tab }),
   );
 }
+
 async function identify() {
   try {
     const response = await api("/api/me");
@@ -370,6 +479,7 @@ async function identify() {
   renderAccount();
   renderPersonal();
 }
+
 async function loadPersonal(kind) {
   if (!state.me) return;
   const version = personalVersion;
@@ -387,6 +497,10 @@ async function loadPersonal(kind) {
       const urls = new Set(data.map((d) => d.deal_url));
       state.deals.forEach((d) => (d.is_favorite = urls.has(d.deal_url)));
     }
+    if (kind === "library" || kind === "accounts") {
+      updateLibraryPlatformOptions();
+      syncDealOwnershipFromLibrary();
+    }
   } catch {
     if (version !== personalVersion || request !== personalRequests[kind])
       return;
@@ -395,12 +509,83 @@ async function loadPersonal(kind) {
   renderPersonal();
   renderDeals();
 }
+
+function hasStaleConnectedAccounts() {
+  const verified = state.accounts.filter((a) => a.verified_at);
+  if (!verified.length) return false;
+  const now = Date.now();
+  return verified.some((a) => {
+    if (a.sync_error === "auth_expired" || a.sync_error === "privacy") {
+      return false;
+    }
+    if (!a.last_synced_at) return true;
+    const syncedTime = Date.parse(a.last_synced_at);
+    return Number.isNaN(syncedTime) || now - syncedTime >= AUTO_SYNC_STALE_MS;
+  });
+}
+
+async function syncAllLibraries(force = false) {
+  if (!state.me || state.syncing) return;
+  const verified = state.accounts.filter((a) => a.verified_at);
+  if (!verified.length) {
+    if (force) location.hash = "profiles";
+    return;
+  }
+  if (!force && !hasStaleConnectedAccounts()) return;
+
+  const version = personalVersion;
+  const previousSignature = state.library
+    .map((g) => `${g.platform}:${g.platform_game_id}:${g.playtime_minutes}`)
+    .join("|");
+
+  state.syncing = true;
+  renderPersonal();
+  try {
+    await api("/api/library/sync", "POST", {
+      if_stale_seconds: force ? 0 : Math.floor(AUTO_SYNC_STALE_MS / 1000),
+    });
+    if (version !== personalVersion) return;
+    await Promise.all([loadPersonal("accounts"), loadPersonal("library")]);
+    const nextSignature = state.library
+      .map((g) => `${g.platform}:${g.platform_game_id}:${g.playtime_minutes}`)
+      .join("|");
+    if (previousSignature !== nextSignature && $("owned").checked) {
+      await loadDeals();
+    } else {
+      syncDealOwnershipFromLibrary();
+      renderDeals();
+    }
+    if (force) toast("librarySynced");
+  } catch {
+    if (version === personalVersion && force && state.me) {
+      toast("actionFailed");
+    }
+  } finally {
+    if (version === personalVersion) {
+      state.syncing = false;
+      renderPersonal();
+    }
+  }
+}
+
+function maybeAutoSyncLibraries() {
+  if (
+    state.me &&
+    !state.syncing &&
+    state.accountStatus === "ready" &&
+    hasStaleConnectedAccounts()
+  ) {
+    syncAllLibraries(false);
+  }
+}
+
 function gate(box) {
   if (state.authStatus === "loading") message(box, "busy");
   else if (state.authStatus === "error")
     message(box, "failed", "retry", bootstrap);
   else message(box, "guest", "login", () => login());
 }
+
 function values() {
   return {
     title: $("query").value.trim(),
@@ -410,6 +595,7 @@ function values() {
     owned: $("owned").checked,
   };
 }
+
 function validFilters() {
   $("max").setCustomValidity(
     Number($("min").value) > Number($("max").value) ? t("invalidRange") : "",
@@ -421,10 +607,12 @@ function validFilters() {
   }
   return true;
 }
+
 function setAdvanced(open) {
   $("advanced").hidden = !open;
   $("toggleFilters").setAttribute("aria-expanded", String(open));
 }
+
 function showPreset(preset) {
   state.preset = preset;
   document
@@ -433,6 +621,7 @@ function showPreset(preset) {
       b.setAttribute("aria-pressed", String(b.dataset.preset === preset)),
     );
 }
+
 function queryParams() {
   const v = values();
   const params = new URLSearchParams({
@@ -447,10 +636,15 @@ function queryParams() {
   if (state.preset === "under5") params.set("max_price", "5");
   return params;
 }
+
 async function loadDeals(append = false, retryPage = null) {
   clearTimeout(searchTimer);
   const fresh = !append && retryPage === null;
-  if (!fresh && (state.load === "loading" || (retryPage === null && state.next == null))) return;
+  if (
+    !fresh &&
+    (state.load === "loading" || (retryPage === null && state.next == null))
+  )
+    return;
   if (fresh && !validFilters()) return;
   const token = ++requestId;
   requestController?.abort();
@@ -487,7 +681,8 @@ async function loadDeals(append = false, retryPage = null) {
     }
     const lastPage = Math.max(...state.pages.keys());
     const nextPage = state.pages.get(lastPage).next_page;
-    state.next = Number.isInteger(nextPage) && nextPage > lastPage ? nextPage : null;
+    state.next =
+      Number.isInteger(nextPage) && nextPage > lastPage ? nextPage : null;
     state.load = "ready";
   } catch {
     if (token !== requestId) return;
@@ -495,6 +690,7 @@ async function loadDeals(append = false, retryPage = null) {
   }
   renderDeals();
 }
+
 function sortedDeals() {
   const sort = $("sort").value;
   const numeric = {
@@ -512,6 +708,7 @@ function sortedDeals() {
     return String(a[key] || "").localeCompare(String(b[key] || ""), language);
   });
 }
+
 function artwork(deal) {
   const cover = node(
     "div",
@@ -527,7 +724,8 @@ function artwork(deal) {
     img.decoding = "async";
     img.addEventListener(
       "error",
-      () => (cover.textContent = (deal.title || "—").slice(0, 1).toUpperCase()),
+      () =>
+        (cover.textContent = (deal.title || "—").slice(0, 1).toUpperCase()),
       { once: true },
     );
     img.src = src;
@@ -535,6 +733,7 @@ function artwork(deal) {
   }
   return cover;
 }
+
 function favoriteBody(deal, target) {
   return {
     title: deal.title,
@@ -546,6 +745,7 @@ function favoriteBody(deal, target) {
     target_price: target,
   };
 }
+
 async function favoriteAction(deal, btn, saved) {
   if (!state.me) {
     login(deal, "favorite");
@@ -568,6 +768,7 @@ async function favoriteAction(deal, btn, saved) {
     btn.disabled = false;
   }
 }
+
 function target(deal, opener) {
   if (!state.me) {
     login(deal, "target");
@@ -587,6 +788,7 @@ function target(deal, opener) {
   $("targetPrice").focus();
   $("targetPrice").select();
 }
+
 function dealRow(deal, favorite = false) {
   const row = node("article", "row" + (favorite ? " compact" : ""));
   row.dataset.url = deal.deal_url || "";
@@ -658,7 +860,7 @@ function dealRow(deal, favorite = false) {
   } else if (favorite) {
     const remove = button(
       t("removeFavorite"),
-      () => removeRecord("favorites", deal.id, remove),
+      () => removeFavorite(deal.id, remove),
       "remove",
     );
     actions.append(remove);
@@ -666,6 +868,7 @@ function dealRow(deal, favorite = false) {
   row.append(info, prices, actions);
   return row;
 }
+
 function renderDeals() {
   $("count").textContent =
     state.load === "loading" && !state.append
@@ -680,13 +883,23 @@ function renderDeals() {
   else if (state.load === "error")
     message(box, "failed", "retry", () => loadDeals(false, state.requestPage));
   else if (state.load === "ready") {
-    const missing = [...state.pages].filter(([, data]) => data.unavailable_stores?.length);
+    const missing = [...state.pages].filter(
+      ([, data]) => data.unavailable_stores?.length,
+    );
     if (missing.length) {
-      const stores = [...new Set(missing.flatMap(([, data]) => data.unavailable_stores))];
-      const names = stores.map(id => [...$("store").options].find(o => o.value === id)?.textContent || id);
+      const stores = [
+        ...new Set(missing.flatMap(([, data]) => data.unavailable_stores)),
+      ];
+      const names = stores.map(
+        (id) =>
+          [...$("store").options].find((o) => o.value === id)?.textContent ||
+          id,
+      );
       const warning = node("div", "empty");
-      warning.append(node("p", "", t("partial") + " · " + names.join(", ")),
-        button(t("retry"), () => loadDeals(false, missing[0][0])));
+      warning.append(
+        node("p", "", t("partial") + " · " + names.join(", ")),
+        button(t("retry"), () => loadDeals(false, missing[0][0])),
+      );
       box.append(warning);
     } else if (!state.deals.length) {
       if (state.next != null) message(box, "pageEmpty");
@@ -695,13 +908,12 @@ function renderDeals() {
   }
   $("more").hidden = state.next == null || state.load !== "ready";
 }
-async function removeRecord(kind, id, btn) {
+
+async function removeFavorite(id, btn) {
   btn.disabled = true;
   try {
-    const path = kind === "favorites" ? "/api/favorites/" : "/api/owned-games/";
-    await api(path + encodeURIComponent(id), "DELETE");
-    await loadPersonal(kind);
-    if (kind === "library") await loadDeals();
+    await api("/api/favorites/" + encodeURIComponent(id), "DELETE");
+    await loadPersonal("favorites");
     toast("removed");
   } catch {
     if (state.me) toast("actionFailed");
@@ -709,14 +921,18 @@ async function removeRecord(kind, id, btn) {
     btn.disabled = false;
   }
 }
-function openManualForm() {
-  $("manualForm").elements.title.focus();
-}
+
 async function unlinkProfile(account, control) {
   control.disabled = true;
   try {
     await api("/api/accounts/" + account.id, "DELETE");
-    await loadPersonal("accounts");
+    await Promise.all([
+      loadPersonal("accounts"),
+      loadPersonal("library"),
+      $("owned").checked ? loadDeals() : Promise.resolve(),
+    ]);
+    syncDealOwnershipFromLibrary();
+    renderDeals();
     toast("removed");
   } catch {
     if (state.me) toast("actionFailed");
@@ -728,9 +944,13 @@ async function unlinkProfile(account, control) {
 async function connectProfile(platform, control) {
   control.disabled = true;
   try {
-    const data = await api("/api/accounts/" + encodeURIComponent(platform) + "/connect", "POST");
+    const data = await api(
+      "/api/accounts/" + encodeURIComponent(platform) + "/connect",
+      "POST",
+    );
     const url = safeURL(data.url);
-    if (!url || !url.startsWith("https://")) throw new Error("Invalid provider URL");
+    if (!url || !url.startsWith("https://"))
+      throw new Error("Invalid provider URL");
     location.assign(url);
   } catch {
     control.disabled = false;
@@ -738,15 +958,34 @@ async function connectProfile(platform, control) {
   }
 }
 
-async function importSteam(control, feedback) {
+async function syncPlatformProfile(platform, control, feedback) {
   control.disabled = true;
-  feedback.textContent = t("busy");
+  feedback.classList.remove("error");
+  feedback.textContent = t("syncing");
   try {
-    const result = await api("/api/steam/sync", "POST", {});
-    await Promise.all([loadPersonal("library"), loadDeals()]);
-    $("steamImportResult").textContent = t("imported") + " · " + result.games_count;
+    const result = await api(
+      "/api/accounts/" + encodeURIComponent(platform) + "/sync",
+      "POST",
+    );
+    await Promise.all([
+      loadPersonal("accounts"),
+      loadPersonal("library"),
+      $("owned").checked ? loadDeals() : Promise.resolve(),
+    ]);
+    syncDealOwnershipFromLibrary();
+    renderDeals();
+    toast("librarySynced");
+    const msg = $("syncResult-" + platform);
+    if (msg) msg.textContent = t("imported") + " · " + result.games_count;
   } catch {
-    if (state.me) feedback.textContent = t("steamError");
+    await loadPersonal("accounts");
+    if (state.me) {
+      const updated = state.accounts.find((a) => a.platform === platform);
+      const errText = syncErrorText(updated?.sync_error) || t("actionFailed");
+      const msg = $("syncResult-" + platform) || feedback;
+      msg.classList.add("error");
+      msg.textContent = errText;
+    }
   } finally {
     control.disabled = false;
   }
@@ -756,51 +995,133 @@ function renderProfiles() {
   const box = $("profileRows");
   const statuses = [state.accountStatus, state.providerStatus];
   if (statuses.includes("error")) {
-    message(box, "failed", "retry", () => Promise.all([loadPersonal("accounts"), loadPersonal("providers")]));
+    message(box, "failed", "retry", () =>
+      Promise.all([loadPersonal("accounts"), loadPersonal("providers")]),
+    );
     return;
   }
-  if (!statuses.every(status => status === "ready")) {
+  if (!statuses.every((status) => status === "ready")) {
     message(box, "busy");
     return;
   }
-  const providers = new Map(state.providers.map(provider => [provider.platform, provider]));
+  const providers = new Map(
+    state.providers.map((provider) => [provider.platform, provider]),
+  );
   for (const account of state.accounts) {
-    if (!providers.has(account.platform)) providers.set(account.platform, {platform: account.platform, available: false});
+    if (!providers.has(account.platform))
+      providers.set(account.platform, {
+        platform: account.platform,
+        available: false,
+        library_sync_available: false,
+      });
   }
-  box.replaceChildren(...Array.from(providers.values(), provider => {
-    const platform = provider.platform;
-    const account = state.accounts.find(a => a.platform === platform);
-    const verified = Boolean(account?.verified_at);
-    const row = node("article", "provider-row");
-    row.dataset.platform = platform;
-    const info = node("div");
-    const label = Object.hasOwn(platforms, platform) ? platforms[platform] : platform;
-    info.append(node("h3", "", label));
-    const status = verified ? "connected" : account ? "verifyRequired" : provider.available ? "disconnected" : "providerUnavailable";
-    info.append(node("p", verified ? "target-info" : "meta", t(status)));
-    if (account) info.append(node("p", "meta", account.display_name || account.platform_user_id));
-    const actions = node("div", "actions");
-    if (!verified && provider.available) {
-      const connect = button(t(account ? "verify" : "connect"), () => connectProfile(platform, connect));
-      actions.append(connect);
-    } else if (!verified && account) {
-      info.append(node("p", "meta", t("providerUnavailable")));
-    }
-    if (verified && platform === "steam" && provider.library_import_available) {
+  box.replaceChildren(
+    ...Array.from(providers.values(), (provider) => {
+      const platform = provider.platform;
+      const account = state.accounts.find((a) => a.platform === platform);
+      const verified = Boolean(account?.verified_at);
+      const row = node("article", "provider-row");
+      row.dataset.platform = platform;
+      const info = node("div");
+      info.append(node("h3", "", platformLabel(platform)));
+
+      const status = verified
+        ? "connected"
+        : account
+          ? "verifyRequired"
+          : provider.available
+            ? "disconnected"
+            : "providerUnavailable";
+      info.append(node("p", verified ? "target-info" : "meta", t(status)));
+
+      if (account) {
+        const details = [account.display_name || account.platform_user_id];
+        if (verified && Number.isInteger(account.games_count)) {
+          details.push(t("syncedGames") + ": " + account.games_count);
+        }
+        const stamp = formatTimestamp(account.last_synced_at);
+        if (stamp) details.push(t("lastSync") + " " + stamp);
+        info.append(node("p", "meta", details.filter(Boolean).join(" · ")));
+      }
+
       const feedback = node("p", "feedback");
-      feedback.id = "steamImportResult";
+      feedback.id = "syncResult-" + platform;
       feedback.setAttribute("role", "status");
-      const control = button(t("import"), () => importSteam(control, feedback));
-      actions.append(control);
-      info.append(feedback);
-    }
-    if (account) {
-      const unlink = button(t("unlink"), () => unlinkProfile(account, unlink));
-      actions.append(unlink);
-    }
-    row.append(info, actions);
-    return row;
-  }));
+      if (account?.sync_error) {
+        feedback.classList.add("error");
+        feedback.textContent = syncErrorText(account.sync_error);
+      }
+
+      const actions = node("div", "actions");
+      const needsReconnect = account?.sync_error === "auth_expired";
+      if ((!verified || needsReconnect) && provider.available) {
+        const labelKey = needsReconnect
+          ? "reconnect"
+          : account
+            ? "verify"
+            : "connect";
+        const connect = button(t(labelKey), () =>
+          connectProfile(platform, connect),
+        );
+        actions.append(connect);
+      } else if (!verified && account) {
+        info.append(node("p", "meta", t("providerUnavailable")));
+      }
+
+      const canSync = Boolean(
+        verified &&
+          (provider.library_sync_available ?? provider.library_import_available ?? platform === "steam"),
+      );
+      if (canSync) {
+        const syncBtn = button(t("syncNow"), () =>
+          syncPlatformProfile(platform, syncBtn, feedback),
+        );
+        actions.append(syncBtn);
+        info.append(feedback);
+      } else if (account?.sync_error) {
+        info.append(feedback);
+      }
+
+      if (account) {
+        const unlink = button(t("unlink"), () => unlinkProfile(account, unlink));
+        actions.append(unlink);
+      }
+      row.append(info, actions);
+      return row;
+    }),
+  );
+}
+
+function renderLibrarySummary() {
+  const meta = $("librarySyncMeta");
+  const syncBtn = $("syncLibrary");
+  const verified = state.accounts.filter((a) => a.verified_at);
+  syncBtn.disabled = state.syncing || state.libraryStatus === "loading";
+
+  if (!state.me) {
+    meta.replaceChildren();
+    return;
+  }
+  if (state.syncing) {
+    meta.textContent = t("syncing");
+    return;
+  }
+  if (!verified.length) {
+    meta.replaceChildren();
+    return;
+  }
+  const parts = [
+    t("syncedGames") + ": " + state.library.length,
+    t("linkedPlatforms") + ": " + verified.length,
+  ];
+  const timestamps = verified
+    .map((a) => (a.last_synced_at ? Date.parse(a.last_synced_at) : NaN))
+    .filter((ms) => !Number.isNaN(ms));
+  if (timestamps.length) {
+    const latest = new Date(Math.max(...timestamps)).toISOString();
+    parts.push(t("lastSync") + ": " + formatTimestamp(latest));
+  }
+  meta.textContent = parts.join(" · ");
 }
 
 function renderPersonal() {
@@ -813,82 +1134,99 @@ function renderPersonal() {
   }
   $("syncGate").replaceChildren();
   renderProfiles();
-  for (const [kind, id, status] of [
-    ["favorites", "favoriteRows", state.favoriteStatus],
-    ["library", "libraryRows", state.libraryStatus],
-  ]) {
-    const box = $(id);
-    if (status === "loading" || status === "idle") {
-      message(box, "busy");
-      continue;
-    }
-    if (status === "error") {
-      message(box, "failed", "retry", () => loadPersonal(kind));
-      continue;
-    }
-    if (kind === "favorites") {
-      if (state.favorites.length)
-        box.replaceChildren(...state.favorites.map((d) => dealRow(d, true)));
-      else message(box, "emptyFav", "catalog", () => (location.hash = "deals"));
-    } else {
-      const platform = $("libraryPlatform").value;
-      const title = $("librarySearch").value.trim().toLocaleLowerCase();
-      const games = state.library.filter(
-        (g) =>
-          (!platform || g.platform === platform) &&
-          (!title || String(g.title).toLocaleLowerCase().includes(title)),
-      );
-      if (!games.length) {
-        if (state.library.length) message(box, "noMatch");
-        else
-          message(box, "emptyLib", "addGame", openManualForm);
-        continue;
-      }
-      box.replaceChildren(
-        ...games.map((game) => {
-          const row = node("article", "row compact"),
-            info = node("div");
-          info.append(
-            node("h3", "", game.title),
-            node(
-              "p",
-              "meta",
-              [
-                platforms[game.platform] ||
-                  (game.platform === "other" ? t("other") : game.platform),
-                game.platform_game_id,
-              ]
-                .filter(Boolean)
-                .join(" · "),
-            ),
-          );
-          const hours = Number(game.playtime_minutes) / 60;
-          const actions = node("div", "actions");
-          const btn = button(
-            t("remove") + " · " + game.title,
-            () => removeRecord("library", game.id, btn),
-            "remove",
-          );
-          actions.append(btn);
-          row.append(
-            info,
-            node(
-              "span",
-              "meta",
-              hours
-                ? hours.toLocaleString(language, { maximumFractionDigits: 1 }) +
-                    " " +
-                    t("hours")
-                : "",
-            ),
-            actions,
-          );
-          return row;
-        }),
-      );
-    }
+  renderLibrarySummary();
+
+  // Favorites
+  const favBox = $("favoriteRows");
+  if (state.favoriteStatus === "loading" || state.favoriteStatus === "idle") {
+    message(favBox, "busy");
+  } else if (state.favoriteStatus === "error") {
+    message(favBox, "failed", "retry", () => loadPersonal("favorites"));
+  } else if (state.favorites.length) {
+    favBox.replaceChildren(...state.favorites.map((d) => dealRow(d, true)));
+  } else {
+    message(favBox, "emptyFav", "catalog", () => (location.hash = "deals"));
   }
+
+  // Multi-platform synchronized library
+  const libBox = $("libraryRows");
+  if (
+    (state.libraryStatus === "loading" || state.libraryStatus === "idle") &&
+    !state.library.length
+  ) {
+    message(libBox, state.syncing ? "syncing" : "busy");
+    return;
+  }
+  if (state.libraryStatus === "error") {
+    message(libBox, "failed", "retry", () => loadPersonal("library"));
+    return;
+  }
+
+  const verifiedAccounts = state.accounts.filter((a) => a.verified_at);
+  if (
+    state.accountStatus === "ready" &&
+    !verifiedAccounts.length &&
+    !state.library.length
+  ) {
+    message(
+      libBox,
+      "connectToSync",
+      "profiles",
+      () => (location.hash = "profiles"),
+    );
+    return;
+  }
+
+  const platform = $("libraryPlatform").value;
+  const title = $("librarySearch").value.trim().toLocaleLowerCase();
+  const games = state.library.filter(
+    (g) =>
+      (!platform || g.platform === platform) &&
+      (!title || String(g.title).toLocaleLowerCase().includes(title)),
+  );
+  if (!games.length) {
+    if (state.library.length) {
+      message(libBox, "noMatch");
+    } else if (state.syncing) {
+      message(libBox, "syncing");
+    } else {
+      message(libBox, "emptyLib", "syncNow", () => syncAllLibraries(true));
+    }
+    return;
+  }
+
+  libBox.replaceChildren(
+    ...games.map((game) => {
+      const row = node("article", "row compact library-row");
+      const info = node("div");
+      info.append(
+        node("h3", "", game.title),
+        node(
+          "p",
+          "meta",
+          [platformLabel(game.platform), game.platform_game_id]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      );
+      const hours = Number(game.playtime_minutes) / 60;
+      row.append(
+        info,
+        node(
+          "span",
+          "meta",
+          hours
+            ? hours.toLocaleString(language, { maximumFractionDigits: 1 }) +
+                " " +
+                t("hours")
+            : "",
+        ),
+      );
+      return row;
+    }),
+  );
 }
+
 function resetFilters() {
   $("filters").reset();
   $("max").setCustomValidity("");
@@ -896,6 +1234,7 @@ function resetFilters() {
   showPreset("all");
   loadDeals();
 }
+
 function focusAction(deal, action) {
   const rows = $(
     state.tab === "favorites" ? "favoriteRows" : "dealRows",
@@ -911,9 +1250,7 @@ async function loadStores() {
     const data = await api("/api/stores");
     for (const s of data.all) {
       const id = String(s.store_id);
-      if (
-        ![...$("store").options].some((o) => o.value === id)
-      ) {
+      if (![...$("store").options].some((o) => o.value === id)) {
         $("store").add(new Option(s.store_name, id));
       }
     }
@@ -921,6 +1258,7 @@ async function loadStores() {
     /* Search remains available with the built-in sources. */
   }
 }
+
 function resumeLogin() {
   let pending;
   try {
@@ -935,7 +1273,9 @@ function resumeLogin() {
     $("query").value = v.title || "";
     $("min").value = v.min ?? 10;
     $("max").value = v.max ?? 100;
-    $("store").value = [...$("store").options].some(o => o.value === v.store) ? v.store : "";
+    $("store").value = [...$("store").options].some((o) => o.value === v.store)
+      ? v.store
+      : "";
     $("owned").checked = Boolean(v.owned && state.me);
     $("sort").value = pending.sort || "savings";
     showPreset(pending.preset);
@@ -945,6 +1285,7 @@ function resumeLogin() {
   setTab();
   return pending;
 }
+
 async function bootstrap() {
   const stores = loadStores();
   await identify();
@@ -956,6 +1297,9 @@ async function bootstrap() {
     state.me && loadPersonal("accounts"),
     state.me && loadPersonal("providers"),
   ]);
+  if (state.me) {
+    maybeAutoSyncLibraries();
+  }
   if (pending?.url && state.me) {
     let deal = state.deals.find((d) => d.deal_url === pending.url);
     if (!deal && pending.title && state.load === "ready") {
@@ -970,6 +1314,7 @@ async function bootstrap() {
   }
   await stores;
 }
+
 async function accountAction() {
   if (!state.me) {
     login();
@@ -988,34 +1333,8 @@ async function accountAction() {
     renderAccount();
   }
 }
-function bindForm(id, path, payload, onSuccess) {
-  const form = $(id);
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!state.me) {
-      login();
-      return;
-    }
-    const data = new FormData(form);
-    const btn = form.querySelector("button.primary"),
-      feedback = form.querySelector(".feedback");
-    btn.disabled = true;
-    feedback.classList.remove("error");
-    feedback.textContent = t("busy");
-    try {
-      const result = await api(path, "POST", payload(data));
-      onSuccess(result, feedback);
-      form.reset();
-      await Promise.all([loadPersonal("library"), loadDeals()]);
-    } catch {
-      feedback.classList.add("error");
-      feedback.textContent = t("actionFailed");
-    } finally {
-      btn.disabled = false;
-    }
-  });
-}
-$("openManual").addEventListener("click", openManualForm);
+
+$("syncLibrary").addEventListener("click", () => syncAllLibraries(true));
 $("account").addEventListener("click", accountAction);
 $("language").addEventListener("click", () => {
   language = language === "ru" ? "en" : "ru";
@@ -1093,19 +1412,19 @@ $("priceForm").addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
-bindForm(
-  "manualForm",
-  "/api/owned-games/manual",
-  (d) => ({
-    title: d.get("title").trim(),
-    platform: d.get("platform"),
-    platform_game_id: d.get("platform_game_id").trim() || null,
-    playtime_minutes: Math.round(Number(d.get("hours")) * 60),
-  }),
-  (result, feedback) => {
-    feedback.textContent = t("saved");
-  },
-);
+
+// Auto-resync library when the user switches back to the app after platform changes.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    maybeAutoSyncLibraries();
+  }
+});
+setInterval(() => {
+  if (document.visibilityState === "visible") {
+    maybeAutoSyncLibraries();
+  }
+}, AUTO_SYNC_POLL_MS);
+
 window.addEventListener("hashchange", setTab);
 applyLanguage();
 setTab();
@@ -1121,7 +1440,8 @@ if (address.searchParams.has("auth_error")) {
 }
 if (address.searchParams.has("account_result")) {
   const connected = address.searchParams.get("account_result") === "connected";
-  if (connected) toast("connectionSuccess"); else notice("connectionFailed");
+  if (connected) toast("connectionSuccess");
+  else notice("connectionFailed");
   address.searchParams.delete("account_result");
   address.hash = "profiles";
   history.replaceState(null, "", address);

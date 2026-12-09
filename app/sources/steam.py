@@ -186,13 +186,67 @@ def fetch_steam_deals(
     }
 
 
+def _fetch_owned_steam_games_xml(steam_id: str) -> List[Dict]:
+    """Fallback for public Steam profiles when STEAM_API_KEY is not configured."""
+    import xml.etree.ElementTree as ET
+
+    url = f"https://steamcommunity.com/profiles/{steam_id}/games"
+    try:
+        r = requests.get(
+            url,
+            params={"tab": "all", "xml": "1"},
+            headers=HEADERS,
+            timeout=25,
+        )
+        r.raise_for_status()
+    except requests.RequestException as e:
+        logger.warning("Steam community XML games request failed (%s)", type(e).__name__)
+        raise
+
+    body = r.text.lstrip()
+    if "<!DOCTYPE" in body[:512].upper() or "<!ENTITY" in body[:1024].upper():
+        raise requests.RequestException("Unexpected XML entity declaration in Steam response")
+
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise PrivateSteamLibrary() from e
+
+    if root.tag == "response" and root.find("error") is not None:
+        raise PrivateSteamLibrary()
+    privacy = (root.findtext("privacyState") or "").strip().lower()
+    if privacy and privacy != "public":
+        raise PrivateSteamLibrary()
+    games_el = root.find("games")
+    if games_el is None:
+        raise PrivateSteamLibrary()
+
+    result: List[Dict] = []
+    for game_el in games_el.findall("game"):
+        appid = (game_el.findtext("appID") or "").strip()
+        if not appid:
+            continue
+        name = (game_el.findtext("name") or appid).strip()
+        hours_raw = (game_el.findtext("hoursOnRecord") or "0").replace(",", "").strip()
+        try:
+            minutes = max(0, int(round(float(hours_raw) * 60)))
+        except ValueError:
+            minutes = 0
+        result.append({
+            "platform": "steam",
+            "platform_game_id": appid,
+            "title": name,
+            "playtime_minutes": minutes,
+        })
+    return result
+
+
 def fetch_owned_steam_games(steam_id: str, api_key: Optional[str] = None) -> List[Dict]:
-    """Fetch owned games from Steam Web API."""
-    api_key = api_key or os.getenv("STEAM_API_KEY")
+    """Fetch owned games from Steam Web API, falling back to public profile XML feed."""
+    api_key = api_key if api_key is not None else os.getenv("STEAM_API_KEY")
 
     if not api_key:
-        logger.error("STEAM_API_KEY is not set")
-        raise SteamConfigurationError("Steam sync is unavailable.")
+        return _fetch_owned_steam_games_xml(steam_id)
 
     params = {
         "key": api_key,

@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
@@ -8,8 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 import requests
 
 from .auth import install_auth, optional_user, require_user
-from .game_accounts import router as game_accounts_router
 from .frontend import FrontendFiles
+from .game_accounts import router as game_accounts_router, sync_account
+from . import library_sync
 from .db import (
     init_db,
     check_db,
@@ -18,19 +20,12 @@ from .db import (
     delete_favorite,
     delete_favorite_by_url,
     favorite_deal_urls,
-    save_steam_library,
     list_connected_accounts,
-    verified_steam_id,
     delete_account,
-    upsert_owned_game,
     list_owned_games,
-    delete_owned_game,
     owned_game_keys,
 )
 from .sources.catalog import fetch_catalog_deals, fetch_stores
-from .sources.steam import (
-    PrivateSteamLibrary, SteamConfigurationError, fetch_owned_steam_games,
-)
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -39,13 +34,21 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    stop_event = asyncio.Event()
+    worker = asyncio.create_task(library_sync.periodic_sync_worker(stop_event))
     logger.info("Application started and database ready")
-    yield
+    try:
+        yield
+    finally:
+        stop_event.set()
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
 
 
 app = FastAPI(
     title="Game Deals Assistant",
-    description="Track discounts across Steam, GOG, and Epic Games Store, connect gaming profiles, and manage your library and favorites.",
+    description="Track discounts across Steam, GOG, and Epic Games Store, connect gaming profiles, and auto-sync your multi-platform library.",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -82,11 +85,9 @@ class FavoriteCreate(DealLink):
     target_price: Optional[float] = Field(default=None, ge=0, le=999_999_999_999.99)
 
 
-class ManualOwnedGameCreate(InputModel):
-    platform: str = Field(min_length=1, max_length=64)
-    platform_game_id: Optional[str] = Field(default=None, max_length=512)
-    title: str = Field(min_length=1, max_length=512)
-    playtime_minutes: int = Field(default=0, ge=0, le=2_147_483_647)
+class LibrarySyncRequest(InputModel):
+    model_config = ConfigDict(extra="forbid")
+    if_stale_seconds: int = Field(default=0, ge=0, le=86400)
 
 
 class SteamSyncRequest(InputModel):
@@ -129,7 +130,7 @@ def stores():
 
 
 def mark_deals(deals, user_id: Optional[int], hide_owned: bool = False):
-    """Mark deals with ownership and favorite flags, and filter owned if requested."""
+    """Mark deals with ownership and favorite flags across all synced platforms."""
     if user_id is None:
         return [dict(deal, owned=False, is_favorite=False) for deal in deals]
     keys = owned_game_keys(user_id)
@@ -164,6 +165,8 @@ def mark_deals(deals, user_id: Optional[int], hide_owned: bool = False):
 
         is_owned = False
         if platform_game_id and (platform, platform_game_id) in keys:
+            is_owned = True
+        elif str(deal.get("steam_app_id") or "").lower() and ("steam", str(deal.get("steam_app_id")).lower()) in keys:
             is_owned = True
         elif title and title in owned_titles:
             is_owned = True
@@ -279,50 +282,20 @@ def owned_games(user=Depends(require_user)):
     return list_owned_games(user["id"])
 
 
-@app.post("/api/owned-games/manual")
-def add_owned_game_manual(payload: ManualOwnedGameCreate, user=Depends(require_user)):
-    title = payload.title
-    platform_game_id = payload.platform_game_id or title.lower()
-
-    upsert_owned_game(
-        user_id=user["id"],
-        platform=payload.platform.lower(),
-        platform_game_id=platform_game_id,
-        title=title,
-        playtime_minutes=payload.playtime_minutes,
-    )
-
-    return {"status": "saved"}
-
-
-@app.delete("/api/owned-games/{owned_game_id}")
-def remove_owned_game(owned_game_id: int, user=Depends(require_user)):
-    deleted = delete_owned_game(user["id"], owned_game_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Owned game not found")
-    return {"status": "deleted"}
+@app.post("/api/library/sync")
+def sync_all_libraries(payload: Optional[LibrarySyncRequest] = None, user=Depends(require_user)):
+    stale_seconds = payload.if_stale_seconds if payload else 0
+    result = library_sync.sync_user_libraries(user["id"], stale_seconds=stale_seconds)
+    if (
+        stale_seconds == 0
+        and result["attempted_count"] > 0
+        and not result["synced_platforms"]
+        and all(f["error"] == "unavailable" for f in result["failed_platforms"])
+    ):
+        raise HTTPException(503, "Connected gaming platforms are temporarily unavailable.")
+    return result
 
 
 @app.post("/api/steam/sync")
 def sync_steam_library(payload: Optional[SteamSyncRequest] = None, user=Depends(require_user)):
-    steam_id = verified_steam_id(user["id"])
-    if steam_id is None:
-        raise HTTPException(409, "Connect and verify your Steam account first.")
-    try:
-        games = fetch_owned_steam_games(steam_id)
-    except SteamConfigurationError:
-        raise HTTPException(503, "Steam sync is unavailable.") from None
-    except PrivateSteamLibrary:
-        raise HTTPException(422, "Steam library unavailable. Check the SteamID and game visibility.") from None
-    except requests.RequestException as error:
-        logger.warning("Steam library request failed (%s)", type(error).__name__)
-        raise HTTPException(503, "Steam is temporarily unavailable.") from None
-
-    if not save_steam_library(user["id"], steam_id, games):
-        raise HTTPException(409, "Steam account changed during import.")
-
-    return {
-        "status": "synced",
-        "steam_id": steam_id,
-        "games_count": len(games),
-    }
+    return sync_account("steam", user=user)
