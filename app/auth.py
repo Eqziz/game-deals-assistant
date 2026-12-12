@@ -76,6 +76,9 @@ class _RedactCallbackQuery(logging.Filter):
         return True
 
 
+_CSRF_EXEMPT_PATHS = {"/api/telegram/webhook"}
+
+
 def install_auth(app: FastAPI):
     logging.getLogger("uvicorn.access").addFilter(_RedactCallbackQuery())
     # This cookie holds only the short-lived OIDC flow. The login session is in the database.
@@ -87,7 +90,11 @@ def install_auth(app: FastAPI):
 
     @app.middleware("http")
     async def browser_security(request, call_next):
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get(SESSION_COOKIE):
+        if (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and request.url.path not in _CSRF_EXEMPT_PATHS
+            and request.cookies.get(SESSION_COOKIE)
+        ):
             origin = request.headers.get("origin")
             expected = PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
             if origin != expected and (origin is not None or request.headers.get("sec-fetch-site") != "same-origin"):

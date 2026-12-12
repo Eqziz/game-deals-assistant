@@ -65,6 +65,13 @@
                 <option value="itch">itch.io</option>
               </select></label
             >
+            <label class="control region-control"
+              ><span class="sr" data-t="region">Регион и валюта</span
+              ><select id="region" aria-label="Регион и валюта">
+                <option value="US">US / USD ($)</option>
+                <option value="KZ">KZ / KZT (₸)</option>
+              </select></label
+            >
             <button
               type="button"
               id="toggleFilters"
@@ -170,6 +177,7 @@
       <section id="profiles" hidden>
         <h1 data-t="profiles">Мои профили</h1>
         <div id="syncGate"></div>
+        <section id="telegramCard" class="personal telegram-card" aria-live="polite" hidden></section>
         <div id="profileRows" class="personal" aria-live="polite" hidden></div>
       </section>
     </main>
@@ -183,7 +191,7 @@
         <p id="targetGame"></p>
         <p id="currentPrice"></p>
         <label
-          ><span data-t="targetUSD">Желаемая цена, USD</span
+          ><span id="targetCurrencyLabel" data-t="targetUSD">Желаемая цена, USD</span
           ><input id="targetPrice" type="number" min="0" step="0.01" required
         /></label>
         <div class="feedback" role="alert"></div>
@@ -210,6 +218,16 @@
           ><button class="primary" data-t="connect">Подключить</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="historyDialog" aria-labelledby="historyDialogTitle">
+      <div class="history-dialog-head">
+        <div>
+          <h2 id="historyDialogTitle" data-t="priceHistory">История цен</h2>
+          <p id="historyGameTitle" class="meta"></p>
+        </div>
+        <button type="button" id="closeHistory" data-t="close">Закрыть</button>
+      </div>
+      <div id="historyBody"></div>
     </dialog>
     <div id="toast" role="status"></div>
   </body>

@@ -1,8 +1,18 @@
 """Direct Epic Games Store API integration."""
 
+from decimal import Decimal
 import logging
 from typing import Dict, List, Optional
 import requests
+
+from ..money import (
+    REGION_CURRENCY_MAP,
+    SUPPORTED_CURRENCIES,
+    minor_to_major,
+    normalize_currency,
+    normalize_region,
+    to_minor_units,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +48,7 @@ query searchStoreQuery($count: Int, $start: Int, $onSale: Boolean, $keywords: St
             discountPrice
             originalPrice
             discount
+            currencyCode
             currencyInfo {
               decimals
             }
@@ -83,7 +94,13 @@ def _parse_elements(
     title: Optional[str],
     max_price: Optional[float],
     free_only: bool,
+    region: str = "US",
+    expected_currency: Optional[str] = None,
 ) -> List[Dict]:
+    norm_region = normalize_region(region)
+    target_currency = normalize_currency(expected_currency, norm_region)
+    max_price_minor = to_minor_units(max_price) if max_price is not None else None
+
     results: List[Dict] = []
     seen_urls = set()
 
@@ -93,33 +110,63 @@ def _parse_elements(
             continue
 
         total_price = (elem.get("price") or {}).get("totalPrice") or {}
-        decimals = int((total_price.get("currencyInfo") or {}).get("decimals", 2))
-        divisor = 10 ** decimals
+        if not isinstance(total_price, dict):
+            continue
 
+        raw_sale = total_price.get("discountPrice")
+        raw_orig = total_price.get("originalPrice")
+        if raw_sale is None or isinstance(raw_sale, bool):
+            continue
+        if raw_orig is None or isinstance(raw_orig, bool):
+            raw_orig = raw_sale
+
+        raw_currency = total_price.get("currencyCode")
+        deal_currency = (
+            str(raw_currency).strip().upper()
+            if raw_currency
+            else REGION_CURRENCY_MAP[norm_region]
+        )
+        if deal_currency != target_currency or deal_currency not in SUPPORTED_CURRENCIES:
+            continue
+
+        decimals_raw = (total_price.get("currencyInfo") or {}).get("decimals")
         try:
-            orig_raw = int(total_price.get("originalPrice") or 0)
-            sale_raw = int(total_price.get("discountPrice") or 0)
+            decimals = int(decimals_raw) if decimals_raw is not None else 2
+            orig_int = int(raw_orig)
+            sale_int = int(raw_sale)
         except (TypeError, ValueError):
             continue
 
-        normal_price = round(orig_raw / divisor, 2)
-        sale_price = round(sale_raw / divisor, 2)
+        if decimals < 0 or orig_int < 0 or sale_int < 0:
+            continue
 
-        if normal_price <= 0 and sale_price <= 0:
+        scale = Decimal(10) ** decimals
+        try:
+            normal_price_minor = to_minor_units(Decimal(orig_int) / scale)
+            sale_price_minor = to_minor_units(Decimal(sale_int) / scale)
+        except ValueError:
+            continue
+
+        if sale_price_minor is None:
+            continue
+        if normal_price_minor is None or normal_price_minor < sale_price_minor:
+            normal_price_minor = sale_price_minor
+
+        if normal_price_minor <= 0 and sale_price_minor <= 0:
             # Free-to-play base game without discount unless explicitly free_only
             if not free_only:
                 continue
             savings = 0.0
-        elif normal_price > sale_price >= 0:
-            savings = round((1 - sale_price / normal_price) * 100, 2)
+        elif normal_price_minor > sale_price_minor >= 0:
+            savings = round((1 - sale_price_minor / normal_price_minor) * 100, 2)
         else:
             savings = 0.0
 
         if not (float(min_discount) <= savings <= float(max_discount)):
             continue
-        if max_price is not None and sale_price > float(max_price):
+        if max_price_minor is not None and sale_price_minor > max_price_minor:
             continue
-        if free_only and sale_price != 0:
+        if free_only and sale_price_minor != 0:
             continue
 
         deal_url = _extract_url(elem)
@@ -127,14 +174,20 @@ def _parse_elements(
             continue
         seen_urls.add(deal_url)
 
+        effective_normal_minor = normal_price_minor if normal_price_minor > 0 else sale_price_minor
+
         results.append({
             "title": game_title,
             "platform_game_id": str(elem.get("id") or ""),
             "store_id": "epic",
             "store_name": "Epic Games Store",
             "store_icon": None,
-            "sale_price": sale_price,
-            "normal_price": normal_price if normal_price > 0 else sale_price,
+            "region": norm_region,
+            "currency": deal_currency,
+            "sale_price_minor": sale_price_minor,
+            "normal_price_minor": effective_normal_minor,
+            "sale_price": minor_to_major(sale_price_minor),
+            "normal_price": minor_to_major(effective_normal_minor),
             "savings": round(savings, 2),
             "thumb": _extract_thumb(elem.get("keyImages") or []),
             "steam_app_id": "",
@@ -149,10 +202,11 @@ def _parse_elements(
     return results
 
 
-def _fetch_free_promotions() -> List[Dict]:
+def _fetch_free_promotions(region: str = "US") -> List[Dict]:
+    norm_region = normalize_region(region)
     response = requests.get(
         EPIC_PROMOS_URL,
-        params={"locale": "en-US", "country": "US", "allowCountries": "US"},
+        params={"locale": "en-US", "country": norm_region, "allowCountries": norm_region},
         headers={"User-Agent": HEADERS["User-Agent"], "Accept": "application/json"},
         timeout=15,
     )
@@ -174,8 +228,12 @@ def fetch_epic_deals(
     free_only: bool = False,
     page: int = 0,
     page_size: int = 40,
+    region: str = "US",
+    currency: Optional[str] = None,
 ) -> Dict:
     """Fetch discounted and free promotional games directly from Epic Games Store."""
+    norm_region = normalize_region(region)
+    target_currency = normalize_currency(currency, norm_region)
     limit = min(max(1, page_size), 40)
     start = max(0, page) * limit
 
@@ -185,7 +243,7 @@ def fetch_epic_deals(
             "start": start,
             "onSale": not free_only,
             "keywords": title.strip() if title else "",
-            "country": "US",
+            "country": norm_region,
             "locale": "en-US",
         }
         response = requests.post(
@@ -206,20 +264,61 @@ def fetch_epic_deals(
         # Include current weekly free promotions on the first page.
         if page == 0 and (free_only or max_discount == 100):
             try:
-                elements = _fetch_free_promotions() + elements
+                elements = _fetch_free_promotions(region=norm_region) + elements
             except requests.RequestException:
                 pass
 
-        deals = _parse_elements(elements, min_discount, max_discount, title, max_price, free_only)
+        deals = _parse_elements(
+            elements,
+            min_discount,
+            max_discount,
+            title,
+            max_price,
+            free_only,
+            region=norm_region,
+            expected_currency=target_currency,
+        )
         next_page = page + 1 if (start + limit) < total else None
-        logger.info("Fetched %d Epic deals for page %d", len(deals), page)
+        logger.info("Fetched %d Epic deals for page %d (%s/%s)", len(deals), page, norm_region, target_currency)
         return {"deals": deals, "next_page": next_page}
 
+    except requests.HTTPError as error:
+        status_code = getattr(getattr(error, "response", None), "status_code", None)
+        if status_code in (400, 422):
+            logger.warning("Epic region/currency unsupported (%s/%s, status=%s)", norm_region, target_currency, status_code)
+            return {"deals": [], "next_page": None}
+        if page == 0:
+            try:
+                promo_elements = _fetch_free_promotions(region=norm_region)
+                deals = _parse_elements(
+                    promo_elements,
+                    min_discount,
+                    max_discount,
+                    title,
+                    max_price,
+                    free_only,
+                    region=norm_region,
+                    expected_currency=target_currency,
+                )
+                return {"deals": deals, "next_page": None}
+            except requests.RequestException:
+                pass
+        logger.warning("Epic Games Store unavailable (%s)", type(error).__name__)
+        raise
     except requests.RequestException as error:
         if page == 0:
             try:
-                promo_elements = _fetch_free_promotions()
-                deals = _parse_elements(promo_elements, min_discount, max_discount, title, max_price, free_only)
+                promo_elements = _fetch_free_promotions(region=norm_region)
+                deals = _parse_elements(
+                    promo_elements,
+                    min_discount,
+                    max_discount,
+                    title,
+                    max_price,
+                    free_only,
+                    region=norm_region,
+                    expected_currency=target_currency,
+                )
                 return {"deals": deals, "next_page": None}
             except requests.RequestException:
                 pass

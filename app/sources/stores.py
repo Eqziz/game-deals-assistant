@@ -7,6 +7,15 @@ from typing import Dict, List, Optional
 from bs4 import BeautifulSoup
 import requests
 
+from ..money import (
+    SUPPORTED_CURRENCIES,
+    minor_to_major,
+    normalize_currency,
+    normalize_region,
+    parse_store_price_minor,
+    to_minor_units,
+)
+
 logger = logging.getLogger(__name__)
 
 HEADERS = {
@@ -16,18 +25,19 @@ HEADERS = {
 }
 
 
-def _to_float(value) -> Optional[float]:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return round(float(value), 2)
-    cleaned = str(value).replace("$", "").replace("USD", "").replace(",", ".").strip()
-    if cleaned.lower() in {"free", "free to play", "0", "0.00"}:
-        return 0.0
-    m = re.search(r"(\d+(?:\.\d{1,2})?)", cleaned)
-    if not m:
-        return None
-    return round(float(m.group(1)), 2)
+def _first_not_none(*values):
+    for val in values:
+        if val is not None and val != "":
+            return val
+    return None
+
+
+def _to_minor(value, currency: str = "USD") -> Optional[int]:
+    return parse_store_price_minor(value, currency=currency)
+
+
+def _to_float(value, currency: str = "USD") -> Optional[float]:
+    return minor_to_major(parse_store_price_minor(value, currency=currency))
 
 
 def _normalize_deal(
@@ -36,24 +46,45 @@ def _normalize_deal(
     store_name: str,
     title: str,
     platform_game_id: str,
-    sale_price: float,
-    normal_price: float,
+    sale_price: Optional[float] = None,
+    normal_price: Optional[float] = None,
+    sale_price_minor: Optional[int] = None,
+    normal_price_minor: Optional[int] = None,
     savings: Optional[float],
     deal_url: str,
     thumb: str = "",
+    region: str = "US",
+    currency: str = "USD",
 ) -> Optional[Dict]:
-    if normal_price < sale_price:
-        normal_price = sale_price
+    norm_region = normalize_region(region)
+    norm_currency = normalize_currency(currency, norm_region)
+
+    sale_minor = sale_price_minor if sale_price_minor is not None else to_minor_units(sale_price)
+    if sale_minor is None:
+        return None
+    normal_minor = normal_price_minor if normal_price_minor is not None else to_minor_units(normal_price)
+    if normal_minor is None or normal_minor < sale_minor:
+        normal_minor = sale_minor
+
     if savings is None:
-        savings = round((1 - sale_price / normal_price) * 100, 2) if normal_price > sale_price >= 0 else 0.0
+        savings = (
+            round((1 - sale_minor / normal_minor) * 100, 2)
+            if normal_minor > sale_minor >= 0
+            else 0.0
+        )
+
     return {
         "title": title.strip() or "Unknown game",
         "platform_game_id": str(platform_game_id or ""),
         "store_id": store_id,
         "store_name": store_name,
         "store_icon": None,
-        "sale_price": round(sale_price, 2),
-        "normal_price": round(normal_price, 2),
+        "region": norm_region,
+        "currency": norm_currency,
+        "sale_price_minor": sale_minor,
+        "normal_price_minor": normal_minor,
+        "sale_price": minor_to_major(sale_minor),
+        "normal_price": minor_to_major(normal_minor),
         "savings": round(max(0.0, min(100.0, float(savings))), 2),
         "thumb": thumb,
         "steam_app_id": "",
@@ -75,15 +106,19 @@ def _filter_deals(
     free_only: bool,
 ) -> List[Dict]:
     q = title.strip().lower() if title else ""
+    max_price_minor = to_minor_units(max_price) if max_price is not None else None
     out: List[Dict] = []
     for d in items:
+        sale_minor = d.get("sale_price_minor")
+        if sale_minor is None:
+            continue
         if q and q not in d["title"].lower():
             continue
         if not (float(min_discount) <= float(d["savings"]) <= float(max_discount)):
             continue
-        if max_price is not None and float(d["sale_price"]) > float(max_price):
+        if max_price_minor is not None and int(sale_minor) > max_price_minor:
             continue
-        if free_only and float(d["sale_price"]) != 0.0:
+        if free_only and int(sale_minor) != 0:
             continue
         out.append(d)
     return out
@@ -98,32 +133,59 @@ def fetch_xbox_deals(
     free_only: bool = False,
     page: int = 0,
     page_size: int = 40,
+    region: str = "US",
+    currency: Optional[str] = None,
 ) -> Dict:
     """Fetch Xbox Store deals via Microsoft Store Reco & DisplayCatalog APIs."""
+    norm_region = normalize_region(region)
+    target_currency = normalize_currency(currency, norm_region)
     skip = max(0, page) * page_size
     reco_url = "https://reco-public.rec.mp.microsoft.com/channels/Reco/V8.0/Lists/Computed/Deal"
-    resp = requests.get(
-        reco_url,
-        params={"Market": "US", "Language": "en", "ItemTypes": "Game", "count": page_size, "skipitems": skip},
-        headers=HEADERS,
-        timeout=15,
-    )
-    resp.raise_for_status()
-    reco_data = resp.json()
+
+    try:
+        resp = requests.get(
+            reco_url,
+            params={
+                "Market": norm_region,
+                "Language": "en",
+                "ItemTypes": "Game",
+                "count": page_size,
+                "skipitems": skip,
+            },
+            headers=HEADERS,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        reco_data = resp.json()
+    except requests.HTTPError as error:
+        status_code = getattr(getattr(error, "response", None), "status_code", None)
+        if status_code in (400, 422):
+            logger.info("Xbox Reco rejected market %s (status=%s)", norm_region, status_code)
+            return {"deals": [], "next_page": None}
+        raise
+
     product_ids = [item["Id"] for item in (reco_data.get("Items") or []) if item.get("Id")]
     if not product_ids:
         return {"deals": [], "next_page": None}
 
-    cat_resp = requests.get(
-        "https://displaycatalog.mp.microsoft.com/v7.0/products",
-        params={"bigIds": ",".join(product_ids[:20]), "market": "US", "languages": "en-us"},
-        headers=HEADERS,
-        timeout=15,
-    )
-    cat_resp.raise_for_status()
-    products = cat_resp.json().get("Products") or []
+    try:
+        cat_resp = requests.get(
+            "https://displaycatalog.mp.microsoft.com/v7.0/products",
+            params={"bigIds": ",".join(product_ids[:20]), "market": norm_region, "languages": "en-us"},
+            headers=HEADERS,
+            timeout=15,
+        )
+        cat_resp.raise_for_status()
+        products = cat_resp.json().get("Products") or []
+    except requests.HTTPError as error:
+        status_code = getattr(getattr(error, "response", None), "status_code", None)
+        if status_code in (400, 422):
+            logger.info("Xbox DisplayCatalog rejected market %s (status=%s)", norm_region, status_code)
+            return {"deals": [], "next_page": None}
+        raise
 
     parsed: List[Dict] = []
+    locale_path = "en-US" if norm_region == "US" else f"en-{norm_region}"
     for prod in products:
         pid = prod.get("ProductId") or ""
         loc = (prod.get("LocalizedProperties") or [{}])[0]
@@ -137,22 +199,37 @@ def fetch_xbox_deals(
         skus = prod.get("DisplaySkuAvailabilities") or []
         avail = (skus[0].get("Availabilities") or [{}])[0] if skus else {}
         price_obj = ((avail.get("OrderManagementData") or {}).get("Price")) or {}
-        sale_price = _to_float(price_obj.get("ListPrice"))
-        normal_price = _to_float(price_obj.get("MSRP"))
-        if sale_price is None:
+
+        raw_currency = price_obj.get("CurrencyCode")
+        if raw_currency:
+            price_currency = str(raw_currency).strip().upper()
+        elif norm_region == "US":
+            price_currency = "USD"
+        else:
             continue
-        if normal_price is None or normal_price <= 0:
-            normal_price = sale_price
+
+        if price_currency != target_currency or price_currency not in SUPPORTED_CURRENCIES:
+            continue
+
+        sale_minor = _to_minor(price_obj.get("ListPrice"), currency=price_currency)
+        normal_minor = _to_minor(price_obj.get("MSRP"), currency=price_currency)
+        if sale_minor is None:
+            continue
+        if normal_minor is None or normal_minor <= 0:
+            normal_minor = sale_minor
+
         deal = _normalize_deal(
             store_id="xbox",
             store_name="Xbox",
             title=game_title,
             platform_game_id=pid,
-            sale_price=sale_price,
-            normal_price=normal_price,
+            sale_price_minor=sale_minor,
+            normal_price_minor=normal_minor,
             savings=None,
-            deal_url=f"https://www.xbox.com/en-US/games/store/x/{pid}",
+            deal_url=f"https://www.xbox.com/{locale_path}/games/store/x/{pid}",
             thumb=thumb,
+            region=norm_region,
+            currency=price_currency,
         )
         if deal:
             parsed.append(deal)
@@ -200,19 +277,19 @@ def fetch_itch_deals(
         orig_el = cell.select_one(".price_original")
         tag_el = cell.select_one(".sale_tag")
 
-        sale_price = _to_float(sale_el.get_text(strip=True)) if sale_el else (0.0 if free_only else None)
-        if sale_price is None:
+        sale_minor = _to_minor(sale_el.get_text(strip=True), "USD") if sale_el else (0 if free_only else None)
+        if sale_minor is None:
             continue
-        normal_price = _to_float(orig_el.get_text(strip=True)) if orig_el else sale_price
-        if normal_price is None:
-            normal_price = sale_price
+        normal_minor = _to_minor(orig_el.get_text(strip=True), "USD") if orig_el else sale_minor
+        if normal_minor is None:
+            normal_minor = sale_minor
 
         savings = None
         if tag_el:
             m = re.search(r"(\d+)", tag_el.get_text(strip=True))
             if m:
                 savings = float(m.group(1))
-        if savings is None and normal_price == sale_price and tag_el:
+        if savings is None and normal_minor == sale_minor and tag_el:
             savings = 0.0
 
         deal = _normalize_deal(
@@ -220,11 +297,13 @@ def fetch_itch_deals(
             store_name="itch.io",
             title=game_title,
             platform_game_id=gid,
-            sale_price=sale_price,
-            normal_price=normal_price,
+            sale_price_minor=sale_minor,
+            normal_price_minor=normal_minor,
             savings=savings,
             deal_url=deal_url,
             thumb=thumb,
+            region="US",
+            currency="USD",
         )
         if deal:
             parsed.append(deal)
@@ -266,12 +345,12 @@ def fetch_playstation_deals(
                     continue
                 price_ref = (val.get("price") or {}).get("__ref")
                 price_obj = apollo.get(price_ref, {}) if price_ref else (val.get("price") or {})
-                sale_price = _to_float(price_obj.get("discountedPrice"))
-                normal_price = _to_float(price_obj.get("basePrice"))
-                if sale_price is None:
+                sale_minor = _to_minor(price_obj.get("discountedPrice"), "USD")
+                normal_minor = _to_minor(price_obj.get("basePrice"), "USD")
+                if sale_minor is None:
                     continue
-                if normal_price is None:
-                    normal_price = sale_price
+                if normal_minor is None:
+                    normal_minor = sale_minor
                 media = val.get("media") or []
                 thumb = ""
                 if media and isinstance(media[0], dict):
@@ -282,11 +361,13 @@ def fetch_playstation_deals(
                     store_name="PlayStation Network",
                     title=game_title,
                     platform_game_id=pid,
-                    sale_price=sale_price,
-                    normal_price=normal_price,
+                    sale_price_minor=sale_minor,
+                    normal_price_minor=normal_minor,
                     savings=None,
                     deal_url=f"https://store.playstation.com/en-us/product/{pid}",
                     thumb=thumb,
+                    region="US",
+                    currency="USD",
                 )
                 if deal:
                     parsed.append(deal)
@@ -340,12 +421,13 @@ def fetch_nintendo_deals(
     for hit in data.get("hits") or []:
         game_title = hit.get("title") or ""
         nsuid = str(hit.get("nsuid") or hit.get("objectID") or "")
-        sale_price = _to_float(hit.get("salePrice") if hit.get("salePrice") is not None else hit.get("msrp"))
-        normal_price = _to_float(hit.get("msrp"))
-        if sale_price is None or not game_title:
+        raw_sale = _first_not_none(hit.get("salePrice"), hit.get("msrp"))
+        sale_minor = _to_minor(raw_sale, "USD")
+        normal_minor = _to_minor(hit.get("msrp"), "USD")
+        if sale_minor is None or not game_title:
             continue
-        if normal_price is None:
-            normal_price = sale_price
+        if normal_minor is None:
+            normal_minor = sale_minor
         slug = hit.get("url") or f"/us/store/products/{nsuid}/"
         deal_url = slug if slug.startswith("http") else f"https://www.nintendo.com{slug}"
         thumb = hit.get("productImage") or hit.get("boxart") or ""
@@ -356,11 +438,13 @@ def fetch_nintendo_deals(
             store_name="Nintendo Switch",
             title=game_title,
             platform_game_id=nsuid,
-            sale_price=sale_price,
-            normal_price=normal_price,
+            sale_price_minor=sale_minor,
+            normal_price_minor=normal_minor,
             savings=None,
             deal_url=deal_url,
             thumb=thumb,
+            region="US",
+            currency="USD",
         )
         if deal:
             parsed.append(deal)
@@ -400,12 +484,12 @@ def fetch_ubisoft_deals(
         orig_el = tile.select_one(".price-standard, .list-price")
         if not name_el:
             continue
-        sale_price = _to_float(sale_el.get_text(strip=True)) if sale_el else None
-        if sale_price is None:
+        sale_minor = _to_minor(sale_el.get_text(strip=True), "USD") if sale_el else None
+        if sale_minor is None:
             continue
-        normal_price = _to_float(orig_el.get_text(strip=True)) if orig_el else sale_price
-        if normal_price is None:
-            normal_price = sale_price
+        normal_minor = _to_minor(orig_el.get_text(strip=True), "USD") if orig_el else sale_minor
+        if normal_minor is None:
+            normal_minor = sale_minor
         href = link.get("href") if link else ""
         deal_url = href if href.startswith("http") else f"https://store.ubisoft.com{href}"
         img = tile.select_one("img")
@@ -415,11 +499,13 @@ def fetch_ubisoft_deals(
             store_name="Ubisoft Connect",
             title=name_el.get_text(strip=True),
             platform_game_id=pid or name_el.get_text(strip=True).lower(),
-            sale_price=sale_price,
-            normal_price=normal_price,
+            sale_price_minor=sale_minor,
+            normal_price_minor=normal_minor,
             savings=None,
             deal_url=deal_url or "https://store.ubisoft.com/us/deals",
             thumb=thumb,
+            region="US",
+            currency="USD",
         )
         if deal:
             parsed.append(deal)
@@ -453,12 +539,12 @@ def fetch_ea_deals(
         orig_el = card.select_one("[slot='original-price'], .original-price")
         if not title_el:
             continue
-        sale_price = _to_float(sale_el.get_text(strip=True)) if sale_el else None
-        if sale_price is None:
+        sale_minor = _to_minor(sale_el.get_text(strip=True), "USD") if sale_el else None
+        if sale_minor is None:
             continue
-        normal_price = _to_float(orig_el.get_text(strip=True)) if orig_el else sale_price
-        if normal_price is None:
-            normal_price = sale_price
+        normal_minor = _to_minor(orig_el.get_text(strip=True), "USD") if orig_el else sale_minor
+        if normal_minor is None:
+            normal_minor = sale_minor
         href = link_el.get("href") if link_el else ""
         deal_url = href if href.startswith("http") else f"https://www.ea.com{href}"
         img_el = card.select_one("img")
@@ -468,11 +554,13 @@ def fetch_ea_deals(
             store_name="EA",
             title=title_el.get_text(strip=True),
             platform_game_id=offer_id or title_el.get_text(strip=True).lower(),
-            sale_price=sale_price,
-            normal_price=normal_price,
+            sale_price_minor=sale_minor,
+            normal_price_minor=normal_minor,
             savings=None,
             deal_url=deal_url or "https://www.ea.com/sales/deals",
             thumb=thumb,
+            region="US",
+            currency="USD",
         )
         if deal:
             parsed.append(deal)
@@ -506,23 +594,27 @@ def fetch_battlenet_deals(
         game_title = str(item.get("title") or item.get("name") or "").strip()
         pid = str(item.get("id") or item.get("slug") or "").strip()
         price_obj = item.get("price") if isinstance(item.get("price"), dict) else {}
-        sale_price = _to_float(price_obj.get("discountPrice") or price_obj.get("current") or item.get("salePrice"))
-        normal_price = _to_float(price_obj.get("fullPrice") or price_obj.get("regular") or item.get("normalPrice"))
-        if not game_title or sale_price is None:
+        raw_sale = _first_not_none(price_obj.get("discountPrice"), price_obj.get("current"), item.get("salePrice"))
+        raw_normal = _first_not_none(price_obj.get("fullPrice"), price_obj.get("regular"), item.get("normalPrice"))
+        sale_minor = _to_minor(raw_sale, "USD")
+        normal_minor = _to_minor(raw_normal, "USD")
+        if not game_title or sale_minor is None:
             continue
-        if normal_price is None:
-            normal_price = sale_price
+        if normal_minor is None:
+            normal_minor = sale_minor
         slug = item.get("slug") or pid
         deal = _normalize_deal(
             store_id="battlenet",
             store_name="Battle.net",
             title=game_title,
             platform_game_id=pid,
-            sale_price=sale_price,
-            normal_price=normal_price,
+            sale_price_minor=sale_minor,
+            normal_price_minor=normal_minor,
             savings=None,
             deal_url=f"https://us.shop.battle.net/en-us/product/{slug}",
             thumb=str(item.get("image") or item.get("thumbnail") or ""),
+            region="US",
+            currency="USD",
         )
         if deal:
             parsed.append(deal)

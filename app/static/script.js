@@ -23,6 +23,7 @@ const copy = {
   pageEmpty: ["На этой странице подходящих предложений нет.", "No matching deals on this page."],
   unlink: ["Отвязать", "Unlink"],
   deals: ["Скидки на игры", "Game deals"],
+  region: ["Регион и валюта", "Region & currency"],
   close: ["Закрыть", "Dismiss"],
   search: ["Поиск по названию", "Search games by title"],
   store: ["Магазин", "Store"],
@@ -146,6 +147,56 @@ const copy = {
   ],
   untitled: ["Без названия", "Untitled"],
   lang: ["Switch to English", "Переключить на русский"],
+  priceUnavailable: ["Цена недоступна", "Price unavailable"],
+  historicalLow: ["Исторический минимум", "Historical low"],
+  falseDiscount: ["Ложная скидка", "Inflated base price"],
+  falseDiscountHint: [
+    "Базовая цена была повышена перед скидкой",
+    "Base price was raised before the discount",
+  ],
+  priceHistory: ["История цен", "Price history"],
+  singlePointNotice: [
+    "Зафиксирована только одна точка наблюдения — динамика цен ещё не накоплена.",
+    "Only one price observation recorded — no trend history yet.",
+  ],
+  noHistoryPoints: [
+    "История цен для этого товара и региона пока не накоплена.",
+    "No price history recorded for this item and region yet.",
+  ],
+  observedAt: ["Наблюдение", "Observed"],
+  regularPrice: ["Обычная цена", "Regular price"],
+  finalPrice: ["Итоговая цена", "Final price"],
+  discountLabel: ["Скидка", "Discount"],
+  untilNow: ["сейчас", "current"],
+  targetCannotSaveMissing: [
+    "Нельзя сохранить или отслеживать игру без цены.",
+    "Cannot save or track a game without a price.",
+  ],
+  telegramTitle: ["Уведомления в Telegram", "Telegram alerts"],
+  telegramHint: [
+    "Получайте уведомления в Telegram, когда цена игры из избранного опустится ниже желаемой.",
+    "Get notified in Telegram when a favorite game drops below your target price.",
+  ],
+  telegramConnect: ["Подключить Telegram", "Connect Telegram"],
+  telegramCheckLink: ["Проверить привязку", "Check link"],
+  telegramRunCheck: ["Проверить цены сейчас", "Check prices now"],
+  telegramOpenBot: ["Открыть бота в Telegram", "Open Telegram bot"],
+  telegramCommandHint: [
+    "Отправьте боту команду:",
+    "Send this command to the bot:",
+  ],
+  telegramWebhookActive: [
+    "Отправьте /start боту в Telegram — привязка завершится автоматически через webhook.",
+    "Send /start to the Telegram bot — linking completes automatically via webhook.",
+  ],
+  telegramNotLinkedYet: [
+    "Привязка ещё не подтверждена. Отправьте команду боту и проверьте снова.",
+    "Link not confirmed yet. Send the command to the bot and check again.",
+  ],
+  telegramCheckedSummary: ["Проверка цен завершена", "Price check complete"],
+  telegramCheckedCount: ["Проверено", "Checked"],
+  telegramSentCount: ["Отправлено", "Sent"],
+  telegramStaleCount: ["Отменено (устарела)", "Cancelled (stale)"],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -164,14 +215,21 @@ const write = (storage, key, value) => {
     /* Storage may be disabled. */
   }
 };
+const REGION_CURRENCY = { US: "USD", KZ: "KZT" };
+const normalizeRegion = (val) => (val === "KZ" ? "KZ" : "US");
+
 let language = read(localStorage, "language") === "en" ? "en" : "ru";
 const t = (key) => copy[key][language === "ru" ? 0 : 1];
-const price = (number) =>
-  new Intl.NumberFormat(language, {
+const price = (number, currency = state?.currency || "USD") => {
+  if (number == null || number === "" || Number.isNaN(Number(number))) {
+    return t("priceUnavailable");
+  }
+  return new Intl.NumberFormat(language, {
     style: "currency",
-    currency: "USD",
+    currency: currency || "USD",
     currencyDisplay: "narrowSymbol",
-  }).format(number);
+  }).format(Number(number));
+};
 
 const platforms = {
   steam: "Steam",
@@ -334,10 +392,13 @@ function safeURL(raw) {
   }
 }
 
+const initialRegion = normalizeRegion(read(localStorage, "region"));
 const state = {
   me: null,
   authStatus: "loading",
   tab: "deals",
+  region: initialRegion,
+  currency: REGION_CURRENCY[initialRegion],
   deals: [],
   next: null,
   load: "loading",
@@ -349,6 +410,11 @@ const state = {
   accounts: [],
   providers: [],
   providerStatus: "idle",
+  telegram: null,
+  telegramStatus: "idle",
+  telegramLink: null,
+  telegramFeedback: "",
+  telegramError: false,
   pages: new Map(),
   requestPage: 0,
   favoriteStatus: "idle",
@@ -366,18 +432,102 @@ let requestId = 0,
   dialogDeal,
   targetOpener,
   dialogPlatform,
-  profileOpener;
+  profileOpener,
+  historyOpener;
 
 const AUTO_SYNC_STALE_MS = 60_000;
 const AUTO_SYNC_POLL_MS = 300_000;
 
-const personalRequests = { favorites: 0, library: 0, accounts: 0, providers: 0 };
+const personalRequests = { favorites: 0, library: 0, accounts: 0, providers: 0, telegram: 0 };
 const personalResources = {
   favorites: ["/api/favorites", "favoriteStatus"],
   library: ["/api/owned-games", "libraryStatus"],
   accounts: ["/api/accounts", "accountStatus"],
   providers: ["/api/accounts/providers", "providerStatus"],
+  telegram: ["/api/notifications/telegram", "telegramStatus"],
 };
+
+function toMinorUnits(value) {
+  if (value == null || value === "") return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100);
+}
+
+function dealRegion(deal) {
+  return normalizeRegion(deal?.region || state.region);
+}
+
+function dealCurrency(deal) {
+  return deal?.currency || REGION_CURRENCY[dealRegion(deal)] || state.currency || "USD";
+}
+
+function dealSaleMinor(deal) {
+  if (deal?.sale_price_minor != null) return Number(deal.sale_price_minor);
+  if (deal?.sale_price != null && deal.sale_price !== "") return toMinorUnits(deal.sale_price);
+  return null;
+}
+
+function dealNormalMinor(deal) {
+  if (deal?.normal_price_minor != null) return Number(deal.normal_price_minor);
+  if (deal?.normal_price != null && deal.normal_price !== "") return toMinorUnits(deal.normal_price);
+  return null;
+}
+
+function dealSaleMajor(deal) {
+  if (deal?.sale_price_minor != null) return Number(deal.sale_price_minor) / 100;
+  if (deal?.sale_price != null && deal.sale_price !== "") return Number(deal.sale_price);
+  return null;
+}
+
+function dealNormalMajor(deal) {
+  if (deal?.normal_price_minor != null) return Number(deal.normal_price_minor) / 100;
+  if (deal?.normal_price != null && deal.normal_price !== "") return Number(deal.normal_price);
+  return null;
+}
+
+function isMissingSalePrice(deal) {
+  return (
+    deal?.sale_price_minor == null &&
+    (deal?.sale_price == null || deal.sale_price === "")
+  );
+}
+
+function isFreeDeal(deal) {
+  return (
+    !isMissingSalePrice(deal) &&
+    (deal?.sale_price_minor === 0 || Number(deal?.sale_price) === 0)
+  );
+}
+
+function matchesFavorite(fav, deal) {
+  if (!fav || !deal || fav.deal_url !== deal.deal_url) return false;
+  const favRegion = normalizeRegion(fav.region || state.region);
+  const favCurrency = fav.currency || REGION_CURRENCY[favRegion];
+  return favRegion === dealRegion(deal) && favCurrency === dealCurrency(deal);
+}
+
+function updateRegionLabels() {
+  const regEl = $("region");
+  if (regEl) {
+    regEl.value = state.region;
+    regEl.setAttribute("aria-label", t("region"));
+  }
+  const under5Btn = document.querySelector('[data-preset="under5"]');
+  if (under5Btn) {
+    if (state.currency === "KZT") {
+      under5Btn.textContent = language === "ru" ? "До 2 500 ₸" : "Up to 2 500 ₸";
+    } else {
+      under5Btn.textContent = t("under5");
+    }
+  }
+  const targetLabel = $("targetCurrencyLabel");
+  if (targetLabel) {
+    const activeCurrency = dialogDeal ? dealCurrency(dialogDeal) : state.currency;
+    targetLabel.textContent =
+      (language === "ru" ? "Желаемая цена, " : "Target price, ") + activeCurrency;
+  }
+}
 
 function message(box, key, action, callback) {
   const div = node("div", "empty");
@@ -474,6 +624,7 @@ function applyLanguage() {
   document
     .querySelectorAll("[data-placeholder]")
     .forEach((el) => (el.placeholder = t(el.dataset.placeholder)));
+  updateRegionLabels();
   $("language").textContent = language === "ru" ? "EN" : "RU";
   $("language").setAttribute("aria-label", t("lang"));
   if ($("notice").dataset.key) notice($("notice").dataset.key);
@@ -516,7 +667,13 @@ function clearPersonal() {
   state.accounts = [];
   state.syncing = false;
   state.favoriteStatus = state.libraryStatus = state.accountStatus = "idle";
+  state.telegram = null;
+  state.telegramStatus = "idle";
+  state.telegramLink = null;
+  state.telegramFeedback = "";
+  state.telegramError = false;
   $("profileRows").replaceChildren();
+  $("telegramCard")?.replaceChildren();
   $("librarySyncMeta").replaceChildren();
   state.providers = [];
   state.providerStatus = "idle";
@@ -588,6 +745,7 @@ function login(deal, action) {
       title: deal?.title,
       action,
       filters: values(),
+      region: state.region,
       sort: $("sort").value,
       preset: state.preset,
       time: Date.now(),
@@ -621,11 +779,17 @@ async function loadPersonal(kind) {
     const data = await api(path);
     if (version !== personalVersion || request !== personalRequests[kind])
       return;
-    state[kind] = data;
+    if (kind === "telegram") {
+      state.telegram =
+        data && !Array.isArray(data) ? data : { connected: false };
+    } else {
+      state[kind] = data;
+    }
     state[status] = "ready";
     if (kind === "favorites") {
-      const urls = new Set(data.map((d) => d.deal_url));
-      state.deals.forEach((d) => (d.is_favorite = urls.has(d.deal_url)));
+      state.deals.forEach((d) => {
+        d.is_favorite = data.some((f) => matchesFavorite(f, d));
+      });
     }
     if (kind === "library" || kind === "accounts") {
       syncDealOwnershipFromLibrary();
@@ -758,11 +922,15 @@ function queryParams() {
     max_discount: v.max,
     page_size: 60,
     hide_owned: String(Boolean(state.me && v.owned)),
+    region: state.region,
+    currency: state.currency,
   });
   if (v.title) params.set("title", v.title);
   if (v.store) params.set("store_id", v.store);
   if (state.preset === "free") params.set("free_only", "true");
-  if (state.preset === "under5") params.set("max_price", "5");
+  if (state.preset === "under5") {
+    params.set("max_price", state.currency === "KZT" ? "2500" : "5");
+  }
   return params;
 }
 
@@ -824,14 +992,25 @@ function sortedDeals() {
   const sort = $("sort").value;
   const numeric = {
     savings: ["savings", -1],
-    low: ["sale_price", 1],
-    high: ["sale_price", -1],
     rating: ["deal_rating", -1],
   };
   return [...state.deals].sort((a, b) => {
+    if (sort === "low" || sort === "high") {
+      const av = dealSaleMajor(a);
+      const bv = dealSaleMajor(b);
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return (sort === "low" ? 1 : -1) * (av - bv);
+    }
     if (numeric[sort]) {
       const [key, order] = numeric[sort];
-      return order * (Number(a[key] || 0) - Number(b[key] || 0));
+      const av = a[key] == null ? null : Number(a[key]);
+      const bv = b[key] == null ? null : Number(b[key]);
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return order * (av - bv);
     }
     const key = sort === "store" ? "store_name" : "title";
     return String(a[key] || "").localeCompare(String(b[key] || ""), language);
@@ -863,15 +1042,28 @@ function artwork(deal) {
   return cover;
 }
 
-function favoriteBody(deal, target) {
+function favoriteBody(deal, targetVal) {
+  const region = dealRegion(deal);
+  const currency = dealCurrency(deal);
+  const saleMajor = dealSaleMajor(deal);
+  const normalMajor = dealNormalMajor(deal) ?? saleMajor;
+  const saleMinor = dealSaleMinor(deal);
+  const normalMinor = dealNormalMinor(deal) ?? saleMinor;
   return {
     title: deal.title,
     store_name: deal.store_name,
     deal_url: deal.deal_url,
-    sale_price: deal.sale_price,
-    normal_price: deal.normal_price,
-    savings: deal.savings,
-    target_price: target,
+    sale_price: saleMajor,
+    normal_price: normalMajor,
+    savings: deal.savings ?? 0,
+    target_price: targetVal,
+    region,
+    currency,
+    store_id: deal.store_id || null,
+    platform_game_id: deal.platform_game_id || deal.steam_app_id || null,
+    sale_price_minor: saleMinor,
+    normal_price_minor: normalMinor,
+    target_price_minor: toMinorUnits(targetVal),
   };
 }
 
@@ -880,11 +1072,17 @@ async function favoriteAction(deal, btn, saved) {
     login(deal, "favorite");
     return;
   }
+  if (!saved && isMissingSalePrice(deal)) {
+    toast("targetCannotSaveMissing");
+    return;
+  }
   btn.disabled = true;
   try {
     if (saved)
       await api("/api/favorites/delete-by-url", "POST", {
         deal_url: deal.deal_url,
+        region: dealRegion(deal),
+        currency: dealCurrency(deal),
       });
     else await api("/api/favorites", "POST", favoriteBody(deal, null));
     deal.is_favorite = !saved;
@@ -903,19 +1101,373 @@ function target(deal, opener) {
     login(deal, "target");
     return;
   }
+  if (isMissingSalePrice(deal)) {
+    toast("targetCannotSaveMissing");
+    return;
+  }
   dialogDeal = deal;
   targetOpener = opener;
+  const currency = dealCurrency(deal);
+  const saleMajor = dealSaleMajor(deal);
+  updateRegionLabels();
   $("targetGame").textContent = deal.title;
   $("currentPrice").textContent =
-    t("currentPrice") + " · " + price(deal.sale_price);
-  const existing = state.favorites.find((f) => f.deal_url === deal.deal_url);
+    t("currentPrice") + " · " + price(saleMajor, currency);
+  const existing = state.favorites.find((f) => matchesFavorite(f, deal));
+  const existingTarget =
+    existing?.target_price_minor != null
+      ? Number(existing.target_price_minor) / 100
+      : existing?.target_price;
   $("targetPrice").value = Number(
-    existing?.target_price ?? Math.max(0, Number(deal.sale_price) * 0.8),
+    existingTarget ?? Math.max(0, Number(saleMajor) * 0.8),
   ).toFixed(2);
   $("priceForm").querySelector(".feedback").replaceChildren();
   $("priceDialog").showModal();
   $("targetPrice").focus();
   $("targetPrice").select();
+}
+
+function falseDiscountDetailText(details, currency) {
+  if (!details) return t("falseDiscountHint");
+  const prevMinor =
+    details.previous_regular_price_minor ?? details.prior_regular_price_minor;
+  const currMinor = details.current_regular_price_minor;
+  const prev =
+    prevMinor != null ? prevMinor / 100 : details.previous_regular_price;
+  const curr =
+    currMinor != null ? currMinor / 100 : details.current_regular_price;
+  if (prev != null && curr != null) {
+    return `${t("falseDiscountHint")}: ${price(prev, currency)} → ${price(curr, currency)}`;
+  }
+  return t("falseDiscountHint");
+}
+
+function formatShortDate(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(language, {
+    month: "short",
+    day: "numeric",
+  }).format(date);
+}
+
+function buildPriceChartSvg(points, currency) {
+  const ordered = [...points]
+    .map((p) => ({
+      ...p,
+      tFrom: Date.parse(p.valid_from || p.observed_at),
+      tTo: p.valid_to ? Date.parse(p.valid_to) : null,
+      finalVal:
+        p.final_price_minor != null
+          ? Number(p.final_price_minor) / 100
+          : p.final_price != null
+            ? Number(p.final_price)
+            : null,
+      regVal:
+        p.regular_price_minor != null
+          ? Number(p.regular_price_minor) / 100
+          : p.regular_price != null
+            ? Number(p.regular_price)
+            : null,
+    }))
+    .filter((p) => !Number.isNaN(p.tFrom) && p.finalVal != null)
+    .sort((a, b) => a.tFrom - b.tFrom);
+
+  if (ordered.length < 2) return null;
+
+  const tStart = ordered[0].tFrom;
+  const lastPoint = ordered[ordered.length - 1];
+  const rawEnd = Math.max(
+    lastPoint.tTo || Date.now(),
+    lastPoint.tFrom,
+  );
+  const tSpan = rawEnd > tStart ? rawEnd - tStart : 1;
+
+  const allVals = ordered.flatMap((p) =>
+    p.regVal != null ? [p.finalVal, p.regVal] : [p.finalVal],
+  );
+  let minP = Math.min(...allVals);
+  let maxP = Math.max(...allVals);
+  if (maxP === minP) {
+    const pad = Math.max(1, minP * 0.1);
+    minP = Math.max(0, minP - pad);
+    maxP = maxP + pad;
+  }
+
+  const width = 560,
+    height = 200,
+    padL = 68,
+    padR = 16,
+    padT = 16,
+    padB = 30,
+    plotW = width - padL - padR,
+    plotH = height - padT - padB;
+
+  const xFor = (ms) =>
+    rawEnd > tStart
+      ? padL + ((ms - tStart) / tSpan) * plotW
+      : padL + (ms / Math.max(1, ordered.length - 1)) * plotW;
+  const yFor = (val) => padT + ((maxP - val) / (maxP - minP)) * plotH;
+
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "price-chart");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", t("priceHistory"));
+
+  // Grid lines and Y labels
+  for (const [val, y] of [
+    [maxP, padT],
+    [minP, padT + plotH],
+  ]) {
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", String(padL));
+    line.setAttribute("x2", String(width - padR));
+    line.setAttribute("y1", String(y));
+    line.setAttribute("y2", String(y));
+    line.setAttribute("class", "chart-grid");
+    svg.append(line);
+
+    const lbl = document.createElementNS(ns, "text");
+    lbl.setAttribute("x", String(padL - 6));
+    lbl.setAttribute("y", String(y + 4));
+    lbl.setAttribute("text-anchor", "end");
+    lbl.setAttribute("class", "chart-label");
+    lbl.textContent = price(val, currency);
+    svg.append(lbl);
+  }
+
+  // Regular price dashed step line if distinct from final price
+  const hasDistinctReg = ordered.some(
+    (p) => p.regVal != null && p.regVal !== p.finalVal,
+  );
+  if (hasDistinctReg) {
+    let regD = "";
+    ordered.forEach((p, idx) => {
+      if (p.regVal == null) return;
+      const x0 =
+        rawEnd > tStart ? xFor(p.tFrom) : padL + (idx / ordered.length) * plotW;
+      const x1 =
+        idx + 1 < ordered.length
+          ? rawEnd > tStart
+            ? xFor(ordered[idx + 1].tFrom)
+            : padL + ((idx + 1) / ordered.length) * plotW
+          : padL + plotW;
+      const y = yFor(p.regVal);
+      regD += regD
+        ? ` L ${x0.toFixed(1)} ${y.toFixed(1)} H ${x1.toFixed(1)}`
+        : `M ${x0.toFixed(1)} ${y.toFixed(1)} H ${x1.toFixed(1)}`;
+    });
+    if (regD) {
+      const regPath = document.createElementNS(ns, "path");
+      regPath.setAttribute("d", regD);
+      regPath.setAttribute("class", "chart-regular");
+      svg.append(regPath);
+    }
+  }
+
+  // Final price step line
+  let d = "";
+  ordered.forEach((p, idx) => {
+    const x0 =
+      rawEnd > tStart ? xFor(p.tFrom) : padL + (idx / ordered.length) * plotW;
+    const x1 =
+      idx + 1 < ordered.length
+        ? rawEnd > tStart
+          ? xFor(ordered[idx + 1].tFrom)
+          : padL + ((idx + 1) / ordered.length) * plotW
+        : padL + plotW;
+    const y = yFor(p.finalVal);
+    d +=
+      idx === 0
+        ? `M ${x0.toFixed(1)} ${y.toFixed(1)} H ${x1.toFixed(1)}`
+        : ` V ${y.toFixed(1)} H ${x1.toFixed(1)}`;
+  });
+
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", d);
+  path.setAttribute("class", "chart-line");
+  svg.append(path);
+
+  ordered.forEach((p, idx) => {
+    const cx =
+      rawEnd > tStart ? xFor(p.tFrom) : padL + (idx / ordered.length) * plotW;
+    const cy = yFor(p.finalVal);
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("cx", cx.toFixed(1));
+    dot.setAttribute("cy", cy.toFixed(1));
+    dot.setAttribute("r", "3.5");
+    dot.setAttribute("class", "chart-dot");
+    const tip = document.createElementNS(ns, "title");
+    tip.textContent = `${price(p.finalVal, currency)} · ${formatTimestamp(p.valid_from)}`;
+    dot.append(tip);
+    svg.append(dot);
+  });
+
+  // X axis labels
+  const xStartLbl = document.createElementNS(ns, "text");
+  xStartLbl.setAttribute("x", String(padL));
+  xStartLbl.setAttribute("y", String(height - 8));
+  xStartLbl.setAttribute("class", "chart-label");
+  xStartLbl.textContent = formatShortDate(ordered[0].valid_from);
+  svg.append(xStartLbl);
+
+  const xEndLbl = document.createElementNS(ns, "text");
+  xEndLbl.setAttribute("x", String(width - padR));
+  xEndLbl.setAttribute("y", String(height - 8));
+  xEndLbl.setAttribute("text-anchor", "end");
+  xEndLbl.setAttribute("class", "chart-label");
+  xEndLbl.textContent = formatShortDate(
+    lastPoint.valid_to || lastPoint.observed_at || lastPoint.valid_from,
+  );
+  svg.append(xEndLbl);
+
+  return svg;
+}
+
+function renderHistoryBody(data, deal) {
+  const box = $("historyBody");
+  const points = Array.isArray(data?.points) ? data.points : [];
+  const pointCount = data?.point_count ?? points.length;
+  const currency = data?.currency || dealCurrency(deal);
+  const singlePoint = Boolean(data?.single_point || pointCount === 1);
+  const frag = document.createDocumentFragment();
+
+  if (pointCount === 0 || !points.length) {
+    frag.append(node("p", "meta", t("noHistoryPoints")));
+    box.replaceChildren(frag);
+    return;
+  }
+
+  const badges = node("div", "badges");
+  if (data?.is_historical_low) {
+    badges.append(node("span", "badge badge-low", t("historicalLow")));
+  }
+  if (data?.false_discount) {
+    const fd = node("span", "badge badge-false-discount", t("falseDiscount"));
+    fd.title = falseDiscountDetailText(data.false_discount_details, currency);
+    badges.append(fd);
+  }
+  if (badges.childElementCount) frag.append(badges);
+
+  if (data?.false_discount) {
+    frag.append(
+      node(
+        "p",
+        "meta false-discount-note",
+        falseDiscountDetailText(data.false_discount_details, currency),
+      ),
+    );
+  }
+
+  if (singlePoint) {
+    // Strictly render ONLY the single price and date without any SVG chart or trend line
+    const pt = points[0];
+    const finalMajor =
+      pt.final_price_minor != null
+        ? Number(pt.final_price_minor) / 100
+        : pt.final_price;
+    const regMajor =
+      pt.regular_price_minor != null
+        ? Number(pt.regular_price_minor) / 100
+        : pt.regular_price;
+    frag.append(node("p", "history-single-notice", t("singlePointNotice")));
+    const card = node("div", "history-single-card");
+    const priceText =
+      finalMajor === 0 ? t("free") : price(finalMajor, currency);
+    card.append(node("strong", "", priceText));
+    if (regMajor != null && finalMajor != null && regMajor > finalMajor) {
+      card.append(node("del", "", price(regMajor, currency)));
+    }
+    card.append(
+      node(
+        "p",
+        "meta",
+        `${t("observedAt")}: ${formatTimestamp(pt.valid_from || pt.observed_at)}`,
+      ),
+    );
+    frag.append(card);
+    box.replaceChildren(frag);
+    return;
+  }
+
+  // Multi-point (pointCount >= 2): historical low summary + real inline SVG step chart + interval list
+  const lowMajor =
+    data?.historical_low_minor != null
+      ? Number(data.historical_low_minor) / 100
+      : data?.historical_low;
+  if (lowMajor != null) {
+    frag.append(
+      node(
+        "p",
+        "meta",
+        `${t("historicalLow")}: ${lowMajor === 0 ? t("free") : price(lowMajor, currency)}`,
+      ),
+    );
+  }
+
+  const svg = buildPriceChartSvg(points, currency);
+  if (svg) frag.append(svg);
+
+  const list = node("ul", "history-list");
+  for (const pt of [...points].reverse()) {
+    const item = node("li", "history-item");
+    const finalMajor =
+      pt.final_price_minor != null
+        ? Number(pt.final_price_minor) / 100
+        : pt.final_price;
+    const regMajor =
+      pt.regular_price_minor != null
+        ? Number(pt.regular_price_minor) / 100
+        : pt.regular_price;
+    const range = `${formatTimestamp(pt.valid_from)} — ${
+      pt.valid_to ? formatTimestamp(pt.valid_to) : t("untilNow")
+    }`;
+    const priceLabel =
+      finalMajor === 0 ? t("free") : price(finalMajor, currency);
+    const details = [priceLabel];
+    if (regMajor != null && finalMajor != null && regMajor > finalMajor) {
+      details.push(`${t("regularPrice")}: ${price(regMajor, currency)}`);
+    }
+    if (Number(pt.discount_percent) > 0) {
+      details.push(`−${Math.round(Number(pt.discount_percent))}%`);
+    }
+    item.append(
+      node("span", "history-range", range),
+      node("strong", "", details.join(" · ")),
+    );
+    list.append(item);
+  }
+  frag.append(list);
+  box.replaceChildren(frag);
+}
+
+async function openHistory(deal, opener) {
+  historyOpener = opener;
+  const reg = dealRegion(deal);
+  const cur = dealCurrency(deal);
+  $("historyGameTitle").textContent = `${deal.title || t("untitled")} · ${reg} / ${cur}`;
+  $("historyBody").replaceChildren(node("p", "meta", t("busy")));
+  $("historyDialog").showModal();
+  try {
+    const params = new URLSearchParams({ region: reg, currency: cur });
+    let url;
+    if (deal.product_id) {
+      url = `/api/products/${encodeURIComponent(deal.product_id)}/price-history?${params}`;
+    } else {
+      if (deal.store_id) params.set("store_id", deal.store_id);
+      const extId = deal.platform_game_id || deal.steam_app_id;
+      if (extId) params.set("external_id", extId);
+      if (deal.deal_url) params.set("deal_url", deal.deal_url);
+      url = `/api/price-history?${params}`;
+    }
+    const data = await api(url);
+    renderHistoryBody(data, deal);
+  } catch {
+    $("historyBody").replaceChildren(node("p", "feedback error", t("failed")));
+  }
 }
 
 function dealRow(deal, favorite = false) {
@@ -931,32 +1483,67 @@ function dealRow(deal, favorite = false) {
   if (Number(deal.metacritic_score) > 0)
     meta.push("Metacritic " + deal.metacritic_score);
   info.append(node("p", "meta", meta.filter(Boolean).join(" · ")));
-  if (favorite && deal.target_price != null)
+
+  const currency = dealCurrency(deal);
+  const saleMajor = dealSaleMajor(deal);
+  const normalMajor = dealNormalMajor(deal);
+  const missingPrice = isMissingSalePrice(deal);
+
+  if (deal.is_historical_low || deal.false_discount) {
+    const badges = node("div", "badges");
+    if (deal.is_historical_low) {
+      badges.append(node("span", "badge badge-low", t("historicalLow")));
+    }
+    if (deal.false_discount) {
+      const fd = node("span", "badge badge-false-discount", t("falseDiscount"));
+      fd.title = falseDiscountDetailText(deal.false_discount_details, currency);
+      badges.append(fd);
+    }
+    info.append(badges);
+    if (deal.false_discount && deal.false_discount_details) {
+      info.append(
+        node(
+          "p",
+          "meta false-discount-note",
+          falseDiscountDetailText(deal.false_discount_details, currency),
+        ),
+      );
+    }
+  }
+
+  const targetMajor =
+    deal.target_price_minor != null
+      ? Number(deal.target_price_minor) / 100
+      : deal.target_price != null
+        ? Number(deal.target_price)
+        : null;
+  if (favorite && targetMajor != null) {
+    const reached = saleMajor != null && saleMajor <= targetMajor;
     info.append(
       node(
         "p",
         "target-info",
-        t(
-          Number(deal.sale_price) <= Number(deal.target_price)
-            ? "reached"
-            : "target",
-        ) +
-          " · " +
-          price(deal.target_price),
+        t(reached ? "reached" : "target") + " · " + price(targetMajor, currency),
       ),
     );
+  }
+
   const prices = node("div", "price");
-  if (Number(deal.savings) > 0)
+  if (Number(deal.savings) > 0 && !missingPrice)
     prices.append(
       node("span", "discount", "−" + Math.round(deal.savings) + "%"),
     );
-  if (Number(deal.normal_price) > Number(deal.sale_price))
-    prices.append(node("del", "", price(deal.normal_price)));
+  if (normalMajor != null && saleMajor != null && normalMajor > saleMajor)
+    prices.append(node("del", "", price(normalMajor, currency)));
   prices.append(
     node(
       "strong",
-      "",
-      Number(deal.sale_price) === 0 ? t("free") : price(deal.sale_price),
+      missingPrice ? "price-unavailable" : "",
+      missingPrice
+        ? t("priceUnavailable")
+        : isFreeDeal(deal)
+          ? t("free")
+          : price(saleMajor, currency),
     ),
   );
   const actions = node("div", "actions"),
@@ -971,7 +1558,7 @@ function dealRow(deal, favorite = false) {
       favorite ||
       (state.me &&
         (deal.is_favorite ||
-          state.favorites.some((f) => f.deal_url === deal.deal_url)));
+          state.favorites.some((f) => matchesFavorite(f, deal))));
     const fav = button(
       t(saved ? "removeFavorite" : "saveFavorite") + " · " + deal.title,
       () => favoriteAction(deal, fav, saved),
@@ -985,14 +1572,20 @@ function dealRow(deal, favorite = false) {
       "target",
     );
     alert.dataset.action = "target";
-    actions.append(fav, alert);
+    const hist = button(t("priceHistory"), () => openHistory(deal, hist));
+    hist.dataset.action = "history";
+    hist.className = "history-btn";
+    actions.append(fav, alert, hist);
   } else if (favorite) {
+    const hist = button(t("priceHistory"), () => openHistory(deal, hist));
+    hist.dataset.action = "history";
+    hist.className = "history-btn";
     const remove = button(
       t("removeFavorite"),
       () => removeFavorite(deal.id, remove),
       "remove",
     );
-    actions.append(remove);
+    actions.append(hist, remove);
   }
   row.append(info, prices, actions);
   return row;
@@ -1268,15 +1861,188 @@ function renderLibrarySummary() {
   meta.textContent = parts.join(" · ");
 }
 
+async function requestTelegramLink(btn) {
+  btn.disabled = true;
+  state.telegramFeedback = "";
+  state.telegramError = false;
+  try {
+    state.telegramLink = await api("/api/notifications/telegram/link", "POST");
+  } catch {
+    state.telegramFeedback = t("actionFailed");
+    state.telegramError = true;
+  } finally {
+    btn.disabled = false;
+    renderTelegramCard();
+  }
+}
+
+async function checkTelegramLink(btn) {
+  btn.disabled = true;
+  state.telegramFeedback = "";
+  state.telegramError = false;
+  try {
+    const res = await api("/api/notifications/telegram/check-link", "POST");
+    if (res?.connected) {
+      state.telegram = res;
+      state.telegramLink = null;
+      toast("connectionSuccess");
+    } else if (res?.detail === "webhook_active") {
+      state.telegramFeedback = t("telegramWebhookActive");
+    } else {
+      state.telegramFeedback = t("telegramNotLinkedYet");
+    }
+  } catch {
+    state.telegramFeedback = t("actionFailed");
+    state.telegramError = true;
+  } finally {
+    btn.disabled = false;
+    renderTelegramCard();
+  }
+}
+
+async function runTelegramAlertCheck(btn) {
+  btn.disabled = true;
+  state.telegramFeedback = "";
+  state.telegramError = false;
+  try {
+    const res = await api("/api/alerts/check", "POST");
+    const parts = [t("telegramCheckedSummary")];
+    if (res && typeof res.checked === "number") {
+      parts.push(`${t("telegramCheckedCount")}: ${res.checked}`);
+    }
+    if (res && typeof res.sent === "number") {
+      parts.push(`${t("telegramSentCount")}: ${res.sent}`);
+    }
+    if (res && typeof res.cancelled_stale === "number" && res.cancelled_stale > 0) {
+      parts.push(`${t("telegramStaleCount")}: ${res.cancelled_stale}`);
+    }
+    state.telegramFeedback = parts.join(" · ");
+  } catch {
+    state.telegramFeedback = t("actionFailed");
+    state.telegramError = true;
+  } finally {
+    btn.disabled = false;
+    renderTelegramCard();
+  }
+}
+
+async function unlinkTelegram(btn) {
+  btn.disabled = true;
+  state.telegramFeedback = "";
+  state.telegramError = false;
+  try {
+    await api("/api/notifications/telegram", "DELETE");
+    state.telegramLink = null;
+    state.telegram = { connected: false };
+    toast("removed");
+  } catch {
+    state.telegramFeedback = t("actionFailed");
+    state.telegramError = true;
+  } finally {
+    btn.disabled = false;
+    renderTelegramCard();
+  }
+}
+
+function renderTelegramCard() {
+  const card = $("telegramCard");
+  if (!card) return;
+  if (!state.me) {
+    card.replaceChildren();
+    return;
+  }
+  const tg = state.telegram;
+  const connected = Boolean(tg?.connected);
+  const info = node("div", "telegram-info");
+  info.append(
+    node("h3", "", t("telegramTitle")),
+    node("p", "meta", t("telegramHint")),
+  );
+
+  if (state.telegramStatus === "loading") {
+    info.append(node("p", "meta", t("busy")));
+    card.replaceChildren(info);
+    return;
+  }
+
+  if (connected) {
+    const label = tg.username
+      ? `${t("connected")} · @${tg.username}`
+      : t("connected");
+    info.append(node("p", "target-info", label));
+    if (tg.connected_at) {
+      info.append(
+        node("p", "meta", `${t("lastSync")}: ${formatTimestamp(tg.connected_at)}`),
+      );
+    }
+  } else {
+    info.append(node("p", "meta", t("disconnected")));
+  }
+
+  if (!connected && state.telegramLink?.token) {
+    const box = node("div", "telegram-link-box");
+    const deep = safeURL(state.telegramLink.deep_link);
+    if (deep) {
+      const link = node("a", "button", t("telegramOpenBot"));
+      link.href = deep;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      box.append(link);
+    }
+    const cmdWrap = node("p", "meta", t("telegramCommandHint") + " ");
+    const code = node("code", "telegram-command", `/start ${state.telegramLink.token}`);
+    cmdWrap.append(code);
+    box.append(cmdWrap);
+    info.append(box);
+  }
+
+  if (state.telegramFeedback) {
+    const fb = node(
+      "p",
+      "feedback" + (state.telegramError ? " error" : ""),
+      state.telegramFeedback,
+    );
+    fb.setAttribute("role", "status");
+    info.append(fb);
+  }
+
+  const actions = node("div", "actions telegram-actions");
+  if (connected) {
+    const checkAlertsBtn = button(t("telegramRunCheck"), () =>
+      runTelegramAlertCheck(checkAlertsBtn),
+    );
+    checkAlertsBtn.dataset.action = "telegram-check-alerts";
+    const unlinkBtn = button(t("unlink"), () => unlinkTelegram(unlinkBtn));
+    unlinkBtn.dataset.action = "telegram-unlink";
+    actions.append(checkAlertsBtn, unlinkBtn);
+  } else {
+    const connectBtn = button(t("telegramConnect"), () =>
+      requestTelegramLink(connectBtn),
+    );
+    connectBtn.dataset.action = "telegram-connect";
+    actions.append(connectBtn);
+    if (state.telegramLink?.token) {
+      const verifyBtn = button(t("telegramCheckLink"), () =>
+        checkTelegramLink(verifyBtn),
+      );
+      verifyBtn.dataset.action = "telegram-check-link";
+      actions.append(verifyBtn);
+    }
+  }
+  card.replaceChildren(info, actions);
+}
+
 function renderPersonal() {
   document
     .querySelectorAll(".personal")
     .forEach((el) => (el.hidden = !state.me));
   if (!state.me) {
     for (const id of ["favoriteRows", "libraryRows", "syncGate"]) gate($(id));
+    renderTelegramCard();
     return;
   }
   $("syncGate").replaceChildren();
+  renderTelegramCard();
   renderProfiles();
   renderLibraryTabs();
   renderLibrarySummary();
@@ -1385,9 +2151,11 @@ function renderPersonal() {
 
 function resetFilters() {
   $("filters").reset();
+  $("region").value = state.region;
   $("max").setCustomValidity("");
   $("sort").value = "savings";
   showPreset("all");
+  updateRegionLabels();
   loadDeals();
 }
 
@@ -1424,6 +2192,12 @@ function resumeLogin() {
   }
   write(sessionStorage, "returnToDeal", null);
   if (!pending || Date.now() - pending.time > 1800000) return null;
+  if (pending.region) {
+    state.region = normalizeRegion(pending.region);
+    state.currency = REGION_CURRENCY[state.region];
+    write(localStorage, "region", state.region);
+    updateRegionLabels();
+  }
   if (pending.filters) {
     const v = pending.filters;
     $("query").value = v.title || "";
@@ -1452,6 +2226,7 @@ async function bootstrap() {
     state.me && loadPersonal("library"),
     state.me && loadPersonal("accounts"),
     state.me && loadPersonal("providers"),
+    state.me && loadPersonal("telegram"),
   ]);
   if (state.me) {
     maybeAutoSyncLibraries();
@@ -1523,6 +2298,13 @@ $("reset").addEventListener("click", resetFilters);
 $("more").addEventListener("click", () => loadDeals(true));
 $("sort").addEventListener("change", renderDeals);
 $("store").addEventListener("change", () => loadDeals());
+$("region").addEventListener("change", () => {
+  state.region = normalizeRegion($("region").value);
+  state.currency = REGION_CURRENCY[state.region];
+  write(localStorage, "region", state.region);
+  updateRegionLabels();
+  loadDeals();
+});
 $("owned").addEventListener("change", () => {
   if (!state.me && $("owned").checked) {
     login();
@@ -1571,6 +2353,10 @@ $("priceForm").addEventListener("submit", async (e) => {
 $("cancelProfile").addEventListener("click", () => $("profileDialog").close());
 $("profileDialog").addEventListener("close", () => {
   if (profileOpener?.isConnected) profileOpener.focus();
+});
+$("closeHistory").addEventListener("click", () => $("historyDialog").close());
+$("historyDialog").addEventListener("close", () => {
+  if (historyOpener?.isConnected) historyOpener.focus();
 });
 $("profileForm").addEventListener("submit", async (e) => {
   e.preventDefault();

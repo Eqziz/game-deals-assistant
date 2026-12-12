@@ -204,6 +204,9 @@ select {
 .control select {
   width: 12rem;
 }
+.region-control select {
+  width: 8.75rem;
+}
 #advanced {
   display: flex;
   gap: 1rem;
@@ -321,12 +324,53 @@ input[type="checkbox"] {
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
   align-items: center;
 }
 .actions button {
   padding: 0.4rem;
   min-width: 2.65rem;
+}
+.actions .history-btn {
+  padding: 0.45rem 0.7rem;
+  font-size: 0.85rem;
+}
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.5rem;
+  border-radius: 3px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.badge-low {
+  background: var(--tint);
+  color: var(--green);
+  border: 1px solid #9caf9e;
+}
+.badge-false-discount {
+  background: #f9ebe6;
+  color: #8e2a21;
+  border: 1px solid #d7b8a5;
+}
+.false-discount-note {
+  color: #8e2a21;
+}
+.price-unavailable {
+  font-size: 0.88rem;
+  font-weight: 550;
+  color: var(--muted);
+  white-space: normal;
 }
 .actions svg {
   width: 1.15rem;
@@ -556,9 +600,10 @@ dialog::backdrop {
   }
   .control {
     min-width: 0;
-    flex: 1;
+    flex: 1 1 7.5rem;
   }
-  .control select {
+  .control select,
+  .region-control select {
     width: 100%;
   }
   .toolbar button {
@@ -632,4 +677,132 @@ dialog::backdrop {
 }
 .policy p {
   margin: 1rem 0;
+}
+.telegram-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1rem 1.15rem;
+  margin-bottom: 1rem;
+  background: #f5f8f4;
+}
+.telegram-info {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.telegram-actions {
+  flex-wrap: wrap;
+}
+.telegram-actions button {
+  padding: 0.5rem 0.9rem;
+}
+.telegram-link-box {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+.telegram-command {
+  display: inline-block;
+  padding: 0.25rem 0.45rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#historyDialog {
+  width: min(38rem, calc(100% - 2rem));
+  max-width: 100%;
+}
+.history-dialog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+.history-dialog-head > div {
+  min-width: 0;
+}
+.history-dialog-head h2,
+#historyGameTitle {
+  overflow-wrap: anywhere;
+}
+.history-single-notice {
+  margin: 0.5rem 0;
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+.history-single-card {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f5f8f4;
+  display: grid;
+  gap: 0.25rem;
+}
+.history-single-card strong {
+  font-size: 1.2rem;
+}
+.price-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0.85rem 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+}
+.chart-grid {
+  stroke: #e4e9e4;
+  stroke-width: 1;
+}
+.chart-label {
+  fill: var(--muted);
+  font-size: 11px;
+  font-family: inherit;
+}
+.chart-regular {
+  fill: none;
+  stroke: #9aa79d;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.chart-line {
+  fill: none;
+  stroke: var(--green);
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+}
+.chart-dot {
+  fill: var(--green);
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+.history-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+  border-top: 1px solid var(--line);
+  max-height: 14rem;
+  overflow-y: auto;
+}
+.history-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.88rem;
+}
+.history-range {
+  color: var(--muted);
+  font-size: 0.82rem;
 }

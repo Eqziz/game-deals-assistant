@@ -6,9 +6,19 @@ from typing import Dict, List, Optional
 from bs4 import BeautifulSoup
 import requests
 
+from ..money import (
+    REGION_CURRENCY_MAP,
+    minor_to_major,
+    normalize_currency,
+    normalize_region,
+    parse_store_price_minor,
+    to_minor_units,
+)
+
 logger = logging.getLogger(__name__)
 
 STEAM_SEARCH_URL = "https://store.steampowered.com/search/results/"
+STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 STEAM_OWNED_GAMES_URL = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v0001/"
 
 HEADERS = {
@@ -27,15 +37,26 @@ class PrivateSteamLibrary(ValueError):
     """Steam did not disclose the user's game list."""
 
 
-def parse_price(txt: str) -> Optional[float]:
-    """Parse a USD storefront amount without treating missing prices as free."""
-    price = txt.strip().lower()
-    if price in {"free", "free to play"}:
-        return 0.0
-    amount = re.fullmatch(r"(?:usd\s*)?\$?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)(?:\s*usd)?", price)
-    if not amount:
+def _has_conflicting_currency_marker(text: Optional[str], expected_currency: str) -> bool:
+    if not text:
+        return False
+    lower = text.lower()
+    has_usd = "$" in text or "usd" in lower
+    has_kzt = "₸" in text or "kzt" in lower or "тг" in lower
+    if expected_currency == "KZT" and has_usd:
+        return True
+    if expected_currency == "USD" and has_kzt:
+        return True
+    return False
+
+
+def parse_price(txt: Optional[str], currency: str = "USD") -> Optional[float]:
+    """Parse a storefront amount without treating missing prices as free."""
+    norm_currency = normalize_currency(currency)
+    if _has_conflicting_currency_marker(txt, norm_currency):
         return None
-    return float(amount.group(1).replace(",", ""))
+    minor = parse_store_price_minor(txt, currency=norm_currency)
+    return minor_to_major(minor)
 
 
 def _search_rows(params, start, count):
@@ -71,17 +92,28 @@ def fetch_steam_deals(
     free_only: bool = False,
     page: int = 0,
     page_size: int = 60,
-    cc: str = "us",
+    cc: Optional[str] = None,
     language: str = "english",
+    region: str = "US",
+    currency: Optional[str] = None,
 ) -> Dict:
     """
     Fetch deals directly from Steam Store Search with full catalog pagination.
     Supports 60 games per page across all Steam specials.
     """
+    norm_region = normalize_region(cc if cc is not None else region)
+    norm_currency = normalize_currency(currency, norm_region)
+    expected_region_currency = REGION_CURRENCY_MAP[norm_region]
+    if norm_currency != expected_region_currency:
+        return {"deals": [], "next_page": None}
+
+    effective_cc = norm_region.lower()
+    max_price_minor = to_minor_units(max_price) if max_price is not None else None
+
     start = max(0, page) * page_size
     params = {
         "specials": "1",
-        "cc": cc,
+        "cc": effective_cc,
         "l": language,
     }
 
@@ -116,23 +148,38 @@ def fetch_steam_deals(
         m_disc = re.search(r"(\d+)", discount_text)
         discount = int(m_disc.group(1)) if m_disc else 0
 
-        orig_price = parse_price(price_orig_el.text if price_orig_el else "")
-        sale_price = parse_price(price_final_el.text if price_final_el else "")
+        orig_text = price_orig_el.text if price_orig_el else None
+        final_text = price_final_el.text if price_final_el else None
 
-        if sale_price is None:
+        if _has_conflicting_currency_marker(final_text, norm_currency):
             continue
-        if orig_price is None:
-            orig_price = sale_price
-        if discount == 0 and orig_price > sale_price >= 0:
-            discount = int(round((1 - sale_price / orig_price) * 100))
+
+        sale_minor = parse_store_price_minor(final_text, currency=norm_currency)
+        if sale_minor is None:
+            continue
+
+        orig_minor = (
+            None
+            if _has_conflicting_currency_marker(orig_text, norm_currency)
+            else parse_store_price_minor(orig_text, currency=norm_currency)
+        )
+        if orig_minor is None or orig_minor < sale_minor:
+            orig_minor = sale_minor
+
+        normal_minor = orig_minor if orig_minor > 0 else sale_minor
+        sale_price = minor_to_major(sale_minor)
+        normal_price = minor_to_major(normal_minor)
+
+        if discount == 0 and normal_minor > sale_minor >= 0:
+            discount = int(round((1 - sale_minor / normal_minor) * 100))
 
         if not (min_discount <= discount <= max_discount):
             continue
 
-        if max_price is not None and sale_price > float(max_price):
+        if max_price_minor is not None and sale_minor > max_price_minor:
             continue
 
-        if free_only and sale_price != 0:
+        if free_only and sale_minor != 0:
             continue
 
         # Extract primary appid
@@ -164,8 +211,12 @@ def fetch_steam_deals(
             "store_id": "steam",
             "store_name": "Steam",
             "store_icon": None,
+            "region": norm_region,
+            "currency": norm_currency,
+            "sale_price_minor": sale_minor,
+            "normal_price_minor": normal_minor,
             "sale_price": sale_price,
-            "normal_price": orig_price if orig_price > 0 else sale_price,
+            "normal_price": normal_price,
             "savings": discount,
             "thumb": thumb,
             "steam_app_id": str(appid),
@@ -179,11 +230,107 @@ def fetch_steam_deals(
 
     next_page = page + 1 if has_more else None
 
-    logger.info(f"Fetched {len(results)} Steam Store deals for page {page}")
+    logger.info(f"Fetched {len(results)} Steam Store deals for page {page} ({norm_region}/{norm_currency})")
     return {
         "deals": results,
         "next_page": next_page,
     }
+
+
+def fetch_steam_app_price(
+    appid: str,
+    region: str = "US",
+    currency: Optional[str] = None,
+) -> Optional[Dict]:
+    """Fetch live Steam app price details in minor units for a single appid and region."""
+    appid_str = str(appid or "").strip()
+    if not appid_str:
+        return None
+
+    norm_region = normalize_region(region)
+    expected_currency = normalize_currency(currency, norm_region)
+
+    try:
+        response = requests.get(
+            STEAM_APPDETAILS_URL,
+            params={"appids": appid_str, "cc": norm_region.lower(), "l": "english"},
+            headers=HEADERS,
+            timeout=15,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError, TypeError) as error:
+        logger.warning("Steam appdetails lookup failed for %s (%s)", appid_str, type(error).__name__)
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+
+    entry = payload.get(appid_str)
+    if not isinstance(entry, dict) or not entry.get("success"):
+        return None
+
+    app_data = entry.get("data")
+    if not isinstance(app_data, dict):
+        return None
+
+    price_overview = app_data.get("price_overview")
+    if isinstance(price_overview, dict) and price_overview:
+        actual_currency = str(price_overview.get("currency") or "").strip().upper()
+        if not actual_currency or actual_currency != expected_currency:
+            return None
+
+        final_raw = price_overview.get("final")
+        initial_raw = price_overview.get("initial")
+        if final_raw is None or isinstance(final_raw, bool):
+            return None
+
+        try:
+            sale_price_minor = int(final_raw)
+            normal_price_minor = (
+                int(initial_raw)
+                if initial_raw is not None and not isinstance(initial_raw, bool)
+                else sale_price_minor
+            )
+        except (TypeError, ValueError):
+            return None
+
+        if sale_price_minor < 0 or normal_price_minor < 0:
+            return None
+        if normal_price_minor < sale_price_minor:
+            normal_price_minor = sale_price_minor
+
+        try:
+            discount_percent = float(price_overview.get("discount_percent") or 0)
+        except (TypeError, ValueError):
+            discount_percent = 0.0
+
+        return {
+            "appid": appid_str,
+            "region": norm_region,
+            "currency": actual_currency,
+            "sale_price_minor": sale_price_minor,
+            "normal_price_minor": normal_price_minor,
+            "sale_price": minor_to_major(sale_price_minor),
+            "normal_price": minor_to_major(normal_price_minor),
+            "discount_percent": round(max(0.0, min(100.0, discount_percent)), 2),
+            "is_free": sale_price_minor == 0,
+        }
+
+    if app_data.get("is_free") is True:
+        return {
+            "appid": appid_str,
+            "region": norm_region,
+            "currency": expected_currency,
+            "sale_price_minor": 0,
+            "normal_price_minor": 0,
+            "sale_price": 0.0,
+            "normal_price": 0.0,
+            "discount_percent": 0.0,
+            "is_free": True,
+        }
+
+    return None
 
 
 def _parse_steam_games_html(html_text: str) -> List[Dict]:
